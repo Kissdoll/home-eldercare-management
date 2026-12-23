@@ -1,0 +1,253 @@
+:root {
+  --ink: #172d37;
+  --mute: #47616c;
+  --dark: #163944;
+  --accent: #0e625d;
+  --line: #d8e5e8;
+  --paper: #fff;
+  --calm: #e8f4f0;
+  --tint: #f1f7f7;
+  --card-shadow: 0 2px 3px #1b3a4705,0 7px 20px #1b3a4707;
+  --raised-shadow: 0 12px 30px #1b3a4716;
+  --gap: 16px;
+  --top-height: 64px;
+}
+body {
+  background: radial-gradient(ellipse at 12% 0%,#e3f0ed 0,transparent 48rem),
+    radial-gradient(ellipse at 100% 14%,#e9f0f7 0,transparent 50rem),#f3f7f8;
+}
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 7;
+  background: #f9fcfdf2;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 1px 0 #d6e3e7;
+  color: var(--ink);
+}
+.top-inner {min-height: var(--top-height); padding-block: 9px;}
+.brand {font-weight: 760; white-space: nowrap;}
+.brand-icon {
+  background: linear-gradient(150deg,#146e67,#214752);
+  color: white;
+  box-shadow: 0 3px 10px #13465428;
+  border-radius: 11px;
+}
+.top .quiet {
+  color: var(--dark);
+  background: #fff;
+  border-color: var(--line);
+  --button-flash: #53a39b57;
+}
+.top button.quiet {--button-flash: #53a39b57;}
+.top .quiet:hover {background-color: var(--calm);}
+button.account-avatar {
+  --button-fill: linear-gradient(145deg,#e3f2ee,#c7e6e1);
+  background: #e8f5ef var(--button-fill);
+  border-color: #b7dad5;
+}
+button.account-avatar:hover {--button-fill: linear-gradient(145deg,#f0f9f7,#caede7);}
+.skip-link {position: fixed; top: 8px; left: 8px; z-index: 8; padding: 8px 12px;
+  background: #fff; color: var(--dark); border-radius: 8px; transform: translateY(-150%);}
+.skip-link:focus {transform: none;}
+#app {scroll-margin-top: calc(var(--top-height) + 12px);}
+:focus-visible {outline: 3px solid #277f85; outline-offset: 2px;}
+
+.workspace-shell {padding-top: 26px; padding-bottom: 40px;}
+.workspace-layout {grid-template-columns: 195px minmax(0,1fr); gap: 24px;}
+.side-menu {
+  background: #eff5f5;
+  box-shadow: none;
+  border-color: #d9e7e9;
+  top: calc(var(--top-height) + 18px);
+  gap: 4px;
+}
+.side-role {color: #4b6570; font-size: .78rem; letter-spacing: .07em;}
+.side-link {
+  color: #35515c;
+  background: transparent;
+  min-height: 41px;
+  border-radius: 9px;
+}
+.side-link:hover {background-color: #e4efee;}
+.side-link[aria-current="page"] {
+  --button-fill: linear-gradient(108deg,#d8efec,#e9f5f1);
+  background: #e0f1ee var(--button-fill);
+  color: #145a56;
+  border-color: #bbddd9;
+  box-shadow: inset 3px 0 #237b73;
+}
+.side-icon {color: #22756e; font-weight: 700;}
+.side-link[data-ui="records-view"] {margin-top: 6px;}
+.workspace-heading {
+  position: relative;
+  min-height: 102px;
+  box-sizing: border-box;
+  padding: 20px 24px;
+  border-radius: 16px;
+  border-color: #d9e8eb;
+  background: linear-gradient(110deg,#fff 22%,#edf7f6);
+  box-shadow: var(--card-shadow);
+}
+.workspace-heading h1 {color: var(--dark); letter-spacing: -.035em;}
+.heading-actions {margin-top: 12px;}
+.workspace-layout:is([data-view="support"],[data-view="inbox"]) .workspace-heading {
+  min-height: 0; padding: 14px 20px; margin-bottom: 16px;
+}
+.workspace-layout[data-view="dashboard"] .workspace-heading {
+  min-height: 192px;
+  background: linear-gradient(108deg,#e1f0ed 0%,#edf6f4 64%,#bed4cb 100%);
+  overflow: hidden;
+  padding: 26px clamp(20px,3vw,38px);
+}
+.workspace-layout[data-view="dashboard"] .workspace-heading > div:first-child {z-index: 1;}
+.dashboard-visual {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 49%;
+  background: linear-gradient(90deg,#e7f3f0 0%,#e7f3f070 19%,transparent 46%),
+    url("/home-care.jpg") 62% 46% / cover no-repeat;
+  pointer-events: none;
+}
+.workspace-layout[data-view="dashboard"] .workspace-heading h1 {
+  font-size: clamp(1.8rem,3.15vw,2.65rem);
+}
+.summary-grid {gap: var(--gap);}
+.summary-card {
+  min-height: 100px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-left: 3px solid #78aaa7;
+  border-radius: 14px;
+}
+.summary-card:nth-child(2) {border-left-color: #c2a46f;}
+.summary-card:nth-child(3) {border-left-color: #799eba;}
+.summary-card:nth-child(4) {border-left-color: #95a97d;}
+.summary-card:hover {background-color: #f6fbfb; border-color: #a5cfce;}
+.summary-card strong {font-variant-numeric: tabular-nums;}
+.summary-action {color: var(--accent);}
+.dashboard-grid,.schedule-layout,.elder-grid {gap: var(--gap);}
+.panel,.service-card {border-radius: 15px; border-color: var(--line);}
+.shortcut {background: #f5f9fa; padding: 12px; gap: 4px;}
+.shortcut:hover {background-color: #eaf5f3; border-color: #b8d8d6;}
+.service-grid {gap: var(--gap);}
+.service-card {
+  background: linear-gradient(143deg,#fff 43%,#edf7f7);
+  min-height: 150px;
+  border-top: 1px solid var(--line);
+  border-left: 3px solid #9bc4c1;
+  padding: 17px;
+}
+.service-card:nth-child(3n+2) {border-left-color: #b6c7d7;}
+.service-card:nth-child(3n+3) {border-left-color: #c5bf9e;}
+.service-search {max-width: 430px; margin-bottom: 16px;}
+.service-search label {font-size: .9rem;}
+#service-empty {padding: 20px;}
+.login-layout {
+  display: grid;
+  grid-template-columns: minmax(0,1.1fr) minmax(0,1fr);
+  max-width: 880px;
+  margin: clamp(25px,6vh,70px) auto;
+  min-height: 455px;
+  border-radius: 21px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #fff;
+  box-shadow: var(--raised-shadow);
+}
+.login-visual {background: linear-gradient(12deg,#133e4536,transparent 65%),url("/home-care.jpg") 62% 50% / cover no-repeat;}
+.login-layout .login {border: 0; box-shadow: none; border-radius: 0; max-width: none; margin: auto 0; padding: clamp(22px,4vw,46px);}
+.login-layout .context {color: var(--accent);}
+.filter-grid {background: #f3f8f8; border-color: #dce8e9; border-radius: 13px;}
+input,select,textarea,.order-filter .calendar-trigger {color: var(--ink); border-color: #c8dade;}
+.order-filter .calendar-trigger[aria-expanded="true"] {border-color: #50918e;}
+input:focus,select:focus,textarea:focus {border-color: #50918e;}
+.order-table {border: 1px solid #e0e9ea; border-radius: 12px;}
+th {background: #edf4f6; font-size: .87rem; color: #405a65;}
+tbody tr:nth-child(even) {background: #fafcfd;}
+tbody tr:hover {background: #edf7f5;}
+th,td {border-color: #e3ecee;}
+.pill.pending {background: #f9efda; color: #745016;}
+.pill.submitted {background: #d8f0ed; color: #145955;}
+.pill.closed {background: #e2f2eb; color: #225745;}
+.pill.assigned,.pill.accepted {background: #e0eff3; color: #23576a;}
+.profile-tabs {gap: 6px; border-color: #dce8eb;}
+.profile-tabs [aria-current],.queue-tabs button[aria-pressed="true"] {
+  --button-fill: linear-gradient(110deg,#dcefed,#e9f5f1);
+  color: #155954;
+  border-color: #bad9d4;
+  background: #e0f1ee var(--button-fill);
+}
+.elder-card {border-top: 2px solid #87bbb8;}
+.elder-card-heading strong {color: var(--dark);}
+.detail-data div {background: #f1f7f8;}
+.profile-editor,.chat-photo-dialog,.calendar-panel {box-shadow: var(--raised-shadow);}
+.toast {z-index: 10; max-width: calc(100vw - 28px);}
+button.primary {
+  --button-fill: linear-gradient(130deg,#0c5c58,#16726d);
+  color: white;
+  background-color: #0e625d;
+  border-color: #14645f;
+}
+button.primary:hover:not(:disabled) {--button-fill: linear-gradient(130deg,#0a514e,#105f5a);}
+.quiet {border-color: #d3e3e7; color: var(--dark);}
+.quiet:hover:not(:disabled) {background-color: #edf7f6; border-color: #a8cccb;}
+button.quiet.danger-action {color: #9b2e20; border-color: #e6c7c2;}
+button.quiet.danger-action:hover:not(:disabled) {background-color: #fcf0ee; border-color: #ca9187;}
+button.primary.danger-action {--button-fill: none; background-color: #9b2e20; border-color: #9b2e20;}
+button.primary.danger-action:hover:not(:disabled) {--button-fill: none; background-color: #7d2319;}
+button:not(:disabled) {--button-flash: #56aead5c;}
+button.primary {--button-flash: #ffffff58;}
+button:not(:disabled):active {transform: translateY(1px);}
+
+.visit-inbox {
+  --chat-border: #d9e7ea;
+  --chat-surface: #eef5f7;
+  grid-template-columns: minmax(248px,.82fr) minmax(0,2fr);
+  border-color: var(--chat-border);
+}
+.visit-inbox > .inbox-sidebar {background: #f5f9fa;}
+.visit-inbox .inbox-item {background: #fff; border-color: #e1ecee;}
+.visit-inbox .inbox-item[aria-pressed="true"] {
+  --button-fill: linear-gradient(96deg,#ddf0ed,#f0f8f7);
+  background: #e6f4f2 var(--button-fill);
+  border-color: #bdd9d7;
+}
+.visit-inbox .inbox-item:hover {border-color: #a9cac9;}
+.visit-chat-header {background: #fff;}
+.chat-avatar {color: #1b6964; background: #e0f0ee; border-color: #c9e3e0;}
+.visit-chat .chat-bubble {border-color: #dae8eb;}
+.visit-chat .mine .chat-bubble {background: #d9efeb; border-color: #b6dcd7;}
+.visit-chat .chat-form {background: #fff; border-color: #cfe1e4;}
+.visit-chat .chat-form:focus-within {border-color: #96c4c2;}
+@media(min-width:761px) {
+  .workspace-layout[data-view="support"] .visit-inbox {height: clamp(520px,calc(100dvh - 245px),810px);}
+}
+.support-inbox .inbox-results {margin-top: 12px;}
+.support-inbox .inbox-sidebar > h2 {margin-bottom: 0;}
+.support-inbox .inbox-sidebar > label {margin-bottom: 6px;}
+@media(max-width: 1050px) {
+  .workspace-layout {grid-template-columns: 156px minmax(0,1fr); gap: 16px;}
+  .visit-inbox {grid-template-columns: minmax(196px,.8fr) minmax(0,2fr);}
+}
+@media(max-width: 760px) {
+  :root {--top-height: 56px; --gap: 12px;}
+  .workspace-shell {padding-top: 12px;}
+  .workspace-layout {grid-template-columns: minmax(0,1fr); gap: 14px;}
+  .side-menu {grid-template-columns: repeat(auto-fit,minmax(91px,1fr)); border-radius: 13px;}
+  .side-link {min-height: 38px;}
+  .side-link[data-ui="records-view"] {margin-top: 0;}
+  .workspace-heading {min-height: 0; padding: 16px;}
+  .workspace-layout[data-view="dashboard"] .workspace-heading {min-height: 145px; padding: 17px;}
+  .dashboard-visual {width: 44%; background-position: 0 0,63% 45%; }
+  .visit-inbox {grid-template-columns: minmax(0,1fr);}
+  .login-layout {grid-template-columns: minmax(0,1fr); max-width: 440px; min-height: 0;}
+  .login-visual {min-height: 145px; background-position: 0 0,60% 44%;}
+  .login-layout .login {padding: 24px 19px;}
+}
+@media(max-width: 460px) {
+  .workspace-layout[data-view="dashboard"] .dashboard-visual {opacity: .55;}
+  .login-visual {min-height: 118px;}
+  .brand {font-size: .93rem;}
+}
+@media(prefers-reduced-motion: reduce) {button:not(:disabled):active {transform: none;}}

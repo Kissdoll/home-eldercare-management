@@ -1,0 +1,335 @@
+"""Order-scoped conversations and read receipts for the three service roles."""
+import base64
+import binascii
+import re
+
+HISTORY_PAGE_SIZE = 40
+CHAT_IMAGE_MAX = 2*1024*1024
+IMAGE_PREVIEW = '[图片]'
+AFTER_ACCEPTANCE = {'accepted', 'submitted', 'closed'}
+CLIENT_ID = re.compile(r'[0-9a-f]{32}')
+
+
+class ChatError(Exception):
+    def __init__(self, status, message):
+        self.status = status
+        self.message = message
+
+
+THREAD_RULES = (
+    ('community', {'admin','resident'}, False),
+    ('dispatch', {'admin','worker'}, False),
+    ('visit', {'resident','worker'}, True),
+)
+
+
+def thread_label(role, kind, worker_name):
+    if kind=='community':
+        return '社区管理员' if role=='resident' else '申请居民'
+    if role=='worker':
+        return '社区管理员' if kind=='dispatch' else '申请居民'
+    return '服务人员 '+worker_name
+
+
+def channels_for(user, order):
+    role = user['role']
+    worker_id = order['worker_id']
+    channels = []
+    for kind, roles, needs_acceptance in THREAD_RULES:
+        if role not in roles or (kind!='community' and worker_id is None):
+            continue
+        if needs_acceptance and order['status'] not in AFTER_ACCEPTANCE:
+            continue
+        key = kind if kind=='community' else f'{kind}-{worker_id}'
+        channels.append((key,thread_label(role,kind,order['worker_name'])))
+    return channels
+
+
+def inbox(db, user, where, args, unread_only, page, limit, support=False):
+    declarations = []
+    for kind, roles, needs_acceptance in THREAD_RULES:
+        if user['role'] not in roles or (kind != 'visit') != support:
+            continue
+        key = f"'{kind}'" if kind=='community' else f"'{kind}-'||worker_id"
+        extra = '' if kind=='community' else ' WHERE worker_id IS NOT NULL'
+        if needs_acceptance:
+            states = ','.join("'"+state+"'" for state in sorted(AFTER_ACCEPTANCE))
+            extra += f' AND status IN ({states})'
+        declarations.append(f"SELECT visible.*, '{kind}' AS kind, {key} AS thread_key FROM visible{extra}")
+    if not declarations:
+        return {'threads':[], 'total':0, 'unread_threads':0, 'page':page}
+    cte = f"""
+        WITH visible AS (
+            SELECT o.id AS order_id,o.worker_id,o.slot,o.status,o.updated_at,
+                   e.name AS elder_name,COALESCE(NULLIF(o.custom_service_name,''),s.name) AS service_name,
+                   w.name AS worker_name,rq.name AS requester_name
+            FROM orders o JOIN elders e ON e.id=o.elder_id JOIN services s ON s.id=o.service_id
+            LEFT JOIN users w ON w.id=o.worker_id
+            JOIN users rq ON rq.id=o.requester_id
+            WHERE {where}
+        ), threads AS ({' UNION ALL '.join(declarations)}), annotated AS (
+            SELECT t.*,
+                (SELECT max(m.id) FROM order_chat_messages m
+                 WHERE m.order_id=t.order_id AND m.thread_key=t.thread_key) AS latest,
+                (SELECT count(*) FROM order_chat_messages m JOIN users sender ON sender.id=m.sender_id
+                 WHERE m.order_id=t.order_id AND m.thread_key=t.thread_key
+                     AND sender.role<>? AND m.id>coalesce(r.last_read_id,0)) AS unread
+            FROM threads t LEFT JOIN order_chat_reads r
+                 ON r.order_id=t.order_id AND r.thread_key=t.thread_key AND r.user_id=?
+        )
+    """
+    args = (*args,user['role'],user['id'])
+    counts = db.execute(cte+"""
+        SELECT count(*) AS total,count(CASE WHEN unread>0 THEN 1 END) AS unread_threads
+        FROM annotated
+    """, args).fetchone()
+    order_by = '(a.unread>0) DESC,a.latest DESC' if support else 'm.created_at DESC,a.latest DESC'
+    result = db.execute(cte+f"""
+        SELECT a.*,substr(m.body,1,120) AS preview,m.created_at AS last_message_at
+        FROM annotated a LEFT JOIN order_chat_messages m ON m.id=a.latest
+        {'WHERE a.unread>0' if unread_only else ''}
+        ORDER BY {order_by},a.updated_at DESC,a.order_id DESC,a.thread_key
+        LIMIT ? OFFSET ?
+    """, (*args,limit,(page-1)*limit))
+    rows = []
+    for row in result:
+        item = {field:row[field] for field in (
+            'order_id','thread_key','service_name','elder_name','status','unread','preview','last_message_at')}
+        item['label'] = thread_label(user['role'],row['kind'],row['worker_name'])
+        if row['kind']=='visit':
+            item['contact_name'] = row['worker_name'] if user['role']=='resident' else row['requester_name']
+        elif user['role']=='admin':
+            item['contact_name'] = row['worker_name'] if row['kind']=='dispatch' else row['requester_name']
+        rows.append(item)
+    total = counts['unread_threads'] if unread_only else counts['total']
+    return {'threads':rows,'total':total,'unread_threads':counts['unread_threads'],'page':page}
+
+
+def unread_counts(db, user, threads):
+    if not threads:
+        return {}
+    values = ','.join('(?,?)' for _ in threads)
+    bindings = [value for thread in threads for value in thread]
+    rows = db.execute(f"""
+        WITH visible(order_id, thread_key) AS (VALUES {values})
+        SELECT v.order_id, v.thread_key, count(*) AS unread
+        FROM visible v
+        JOIN order_chat_messages m ON m.order_id=v.order_id AND m.thread_key=v.thread_key
+        JOIN users sender ON sender.id=m.sender_id
+        LEFT JOIN order_chat_reads r ON r.order_id=v.order_id AND r.thread_key=v.thread_key
+             AND r.user_id=?
+        WHERE sender.role<>? AND m.id>coalesce(r.last_read_id,0)
+        GROUP BY v.order_id, v.thread_key
+    """, (*bindings, user['id'], user['role']))
+    return {(row['order_id'], row['thread_key']): row['unread'] for row in rows}
+
+
+def list_channels(db, user, oid, channels):
+    unread = unread_counts(db, user, [(oid, key) for key, _ in channels])
+    return {'channels': [
+        {'key': key, 'label': label, 'unread': unread.get((oid, key), 0)}
+        for key, label in channels
+    ]}
+
+
+def cursor(query, name):
+    value = query.get(name, [''])[0]
+    if not value:
+        return None
+    if not re.fullmatch(r'[0-9]{1,18}', value):
+        raise ChatError(400, '消息位置无效。')
+    return int(value)
+
+
+def message_storage(keys):
+    if len(keys) == 1:
+        return 'support_messages', 'support_reads', ('account_id',)
+    return 'order_chat_messages', 'order_chat_reads', ('order_id', 'thread_key')
+
+
+def image_table(message_table):
+    return 'support_chat_images' if message_table=='support_messages' else 'order_chat_images'
+
+
+def message_query(table, columns):
+    filters = ' AND '.join(f'm.{name}=?' for name in columns)
+    return f"""
+        SELECT m.id,m.body,m.created_at,sender.name AS sender_name,m.sender_id,
+               image.width AS image_width,image.height AS image_height
+        FROM {table} m JOIN users sender ON sender.id=m.sender_id
+        LEFT JOIN {image_table(table)} image ON image.message_id=m.id
+        WHERE {filters}
+    """
+
+
+def serialize(row, user):
+    message = {'id':row['id'], 'body':row['body'], 'created_at':row['created_at'],
+               'sender_name':row['sender_name'], 'mine':row['sender_id']==user['id']}
+    if 'image_width' in row.keys() and row['image_width'] is not None:
+        message['image'] = {'width':row['image_width'], 'height':row['image_height']}
+        if message['body'] == IMAGE_PREVIEW:
+            message['body'] = ''
+    return message
+
+
+def history(db, user, keys, query):
+    before, after = cursor(query, 'before'), cursor(query, 'after')
+    if before is not None and after is not None:
+        raise ChatError(400, '请选择一个消息翻页方向。')
+    table, _, columns = message_storage(keys)
+    args = list(keys)
+    statement = message_query(table, columns)
+    if before is not None:
+        statement += ' AND m.id<?'
+        args.append(before)
+    if after is not None:
+        statement += ' AND m.id>?'
+        args.append(after)
+    statement += ' ORDER BY m.id ASC LIMIT ?' if after is not None else ' ORDER BY m.id DESC LIMIT ?'
+    rows = db.execute(statement, (*args, HISTORY_PAGE_SIZE+1)).fetchall()
+    messages = rows[:HISTORY_PAGE_SIZE]
+    if after is None:
+        messages.reverse()
+    return {'messages': [serialize(row, user) for row in messages],
+            'more': len(rows) > HISTORY_PAGE_SIZE}
+
+
+def decode_chat_image(encoded):
+    error = ChatError(400, '图片格式无效或超过 2 MB，请重新选择图片。')
+    if not isinstance(encoded,str) or len(encoded) > (CHAT_IMAGE_MAX+2)//3*4:
+        raise error
+    try:
+        data = base64.b64decode(encoded,validate=True)
+    except (ValueError,binascii.Error):
+        raise error
+    if len(data) > CHAT_IMAGE_MAX or not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
+        raise error
+
+    offset = 2
+    while offset+4 <= len(data) and data[offset]==0xff:
+        marker = data[offset+1]
+        size = int.from_bytes(data[offset+2:offset+4],'big')
+        if size < 2 or offset+2+size > len(data) or marker==0xda:
+            break
+        if marker in (0xc0,0xc1,0xc2) and size >= 8:
+            height = int.from_bytes(data[offset+5:offset+7],'big')
+            width = int.from_bytes(data[offset+7:offset+9],'big')
+            if 1 <= width <= 1600 and 1 <= height <= 1600:
+                return width,height,data
+            break
+        offset += 2+size
+    raise error
+
+
+def send_message(db, user, keys, payload):
+    body = payload.get('body')
+    request_id = payload.get('request_id')
+    image = decode_chat_image(payload['image']) if 'image' in payload else None
+    if not isinstance(body,str) or len(body.strip()) > 1000 or (not body.strip() and image is None):
+        raise ChatError(400, '请输入 1 至 1000 字的消息，或添加图片。')
+    if not isinstance(request_id, str) or not CLIENT_ID.fullmatch(request_id):
+        raise ChatError(400, '消息标识无效，请重新输入并发送。')
+    table, _, columns = message_storage(keys)
+    target = ','.join(columns)
+    placeholders = ','.join('?' for _ in (*keys, user['id'], request_id, body))
+    result = db.execute(f"""
+        INSERT INTO {table}({target},sender_id,request_id,body)
+        VALUES({placeholders}) ON CONFLICT({target},sender_id,request_id) DO NOTHING
+    """, (*keys,user['id'],request_id,body.strip() or IMAGE_PREVIEW))
+    if image and result.rowcount:
+        db.execute(f'INSERT INTO {image_table(table)}(message_id,width,height,content) VALUES(?,?,?,?)',
+                   (result.lastrowid,*image))
+    row = db.execute(message_query(table, columns) + ' AND m.sender_id=? AND m.request_id=?',
+                     (*keys, user['id'], request_id)).fetchone()
+    return serialize(row, user)
+
+
+def mark_read(db, user, keys, payload):
+    table, reads, columns = message_storage(keys)
+    filters = ' AND '.join(f'{name}=?' for name in columns)
+    last_id = payload.get('last_id')
+    if (type(last_id) is not int or not 0 < last_id < 10**18 or
+            not db.execute(f'SELECT 1 FROM {table} WHERE {filters} AND id=?', (*keys,last_id)).fetchone()):
+        raise ChatError(400, '消息位置无效。')
+    target = ','.join(columns)
+    placeholders = ','.join('?' for _ in (*keys, user['id'], last_id))
+    db.execute(f"""
+        INSERT INTO {reads}({target},user_id,last_read_id)
+        VALUES({placeholders}) ON CONFLICT({target},user_id) DO UPDATE
+        SET last_read_id=max(last_read_id,excluded.last_read_id)
+    """, (*keys, user['id'], last_id))
+    return {'last_read_id': last_id}
+
+
+def chat_request(db, user, order, method, route, query, payload):
+    oid = order['id']
+    channels = channels_for(user, order)
+    if not route and method == 'GET':
+        result = list_channels(db, user, oid, channels)
+        result['order_state'] = {'status': order['status'], 'worker_id': order['worker_id']}
+        return result, 200
+    if not route or route[0] not in dict(channels):
+        raise ChatError(404, '这个对话当前不可访问，请刷新服务单。')
+    return thread_request(db, user, (oid,route[0]), method, route[1:], query, payload)
+
+
+def read_image(db, keys, message_id):
+    table, _, columns = message_storage(keys)
+    filters = ' AND '.join(f'm.{name}=?' for name in columns)
+    image = db.execute(f"""
+        SELECT image.content FROM {image_table(table)} image
+        JOIN {table} m ON m.id=image.message_id
+        WHERE {filters} AND m.id=?
+    """, (*keys,message_id)).fetchone()
+    if image is None:
+        raise ChatError(404, '图片不存在。')
+    return image['content']
+
+
+def thread_request(db, user, keys, method, route, query, payload):
+    if not route and method == 'GET':
+        return history(db, user, keys, query), 200
+    if not route and method == 'POST':
+        return send_message(db, user, keys, payload), 201
+    if method=='GET' and len(route)==2 and route[0]=='image' and re.fullmatch(r'[0-9]{1,18}',route[1]):
+        return read_image(db,keys,int(route[1])),200
+    if route == ['read'] and method == 'POST':
+        return mark_read(db, user, keys, payload), 200
+    raise ChatError(404, '消息接口不存在。')
+
+
+def support_accounts(db, user):
+    admin = user['role']=='admin'
+    rows = db.execute("""
+        WITH summaries AS (
+            SELECT m.account_id,max(m.id) AS latest,
+                count(CASE WHEN sender.role<>? AND m.id>coalesce(r.last_read_id,0) THEN 1 END) AS unread
+            FROM support_messages m JOIN users sender ON sender.id=m.sender_id
+            LEFT JOIN support_reads r ON r.account_id=m.account_id AND r.user_id=?
+            WHERE (? OR m.account_id=?)
+            GROUP BY m.account_id
+        )
+        SELECT u.id,u.name,u.role,summary.unread,substr(latest.body,1,120) AS preview,latest.created_at
+        FROM summaries summary JOIN users u ON u.id=summary.account_id
+        JOIN support_messages latest ON latest.id=summary.latest
+        ORDER BY latest.created_at DESC,latest.id DESC
+    """, (user['role'],user['id'],admin,user['id'])).fetchall()
+    if admin:
+        return [dict(row) for row in rows]
+    summary = dict(rows[0]) if rows else {'id':user['id'], 'unread':0}
+    return [{**summary,'name':'社区客服','role':'admin'}]
+
+
+def support_request(db, user, account_id, method, route, query, payload):
+    if user['role'] != 'admin' and user['id'] != account_id:
+        raise ChatError(404, '未找到可查看的客服对话。')
+    account = db.execute("SELECT name FROM users WHERE id=? AND role IN ('resident','worker')",
+                         (account_id,)).fetchone()
+    if account is None:
+        raise ChatError(404, '未找到可查看的客服对话。')
+    if not route and method == 'GET':
+        label = account['name'] if user['role'] == 'admin' else '社区客服'
+        return {'channels':[{'key':'general','label':label,'unread':0}]}, 200
+    if not route or route[0] != 'general':
+        raise ChatError(404, '消息接口不存在。')
+    return thread_request(db, user, (account_id,), method, route[1:], query, payload)
