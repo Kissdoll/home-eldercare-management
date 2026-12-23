@@ -166,8 +166,17 @@ const orderChat = (() => {
         opener.setAttribute('aria-label','放大聊天图片');
         opener.setAttribute('aria-haspopup','dialog');
         const picture=document.createElement('img');
-        picture.src='/api/'+url(state)+'/image/'+message.id;
+        const source='/api/'+url(state)+'/image/'+message.id;
         picture.alt='聊天图片';
+        if(globalThis.elderDemoImage){
+          opener.disabled=true;
+          globalThis.elderDemoImage(source).then(imageURL=>{
+            picture.src=imageURL;
+            opener.disabled=false;
+          }).catch(()=>{picture.alt='图片暂时无法加载。';});
+        } else {
+          picture.src=source;
+        }
         picture.width=message.image.width;
         picture.height=message.image.height;
         opener.onclick=()=>openPhoto(picture.src,opener);

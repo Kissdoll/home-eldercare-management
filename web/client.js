@@ -24,7 +24,8 @@ const lineIcon = shapes => '<svg viewBox="0 0 24 24" fill="none" stroke="current
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">'+shapes+'</svg>';
 
 async function api(path, payload) {
-  const response = await fetch('/api/'+path, payload === undefined ? {} :
+  const request = globalThis.elderDemoRequest ?? fetch;
+  const response = await request('/api/'+path, payload === undefined ? {} :
     {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || '服务暂不可用。');
@@ -44,6 +45,8 @@ function login(username='') {
   resetContent();
   account.replaceChildren();
   app.classList.remove('workspace-shell');
+  const demoNotice = globalThis.elderDemoRequest
+    ? '<p class="muted">在线演示使用虚构资料。退出后可切换角色，刷新页面会恢复初始数据。</p>' : '';
   app.innerHTML = '<div class="login-layout"><div class="login-visual" aria-hidden="true"></div>'+
     '<section class="login"><p class="context">社区上门服务</p><h1>登录服务台</h1>'+
     '<p class="muted">查询申请进度，处理派单与履约记录。</p><form id="login-form">'+
@@ -54,7 +57,7 @@ function login(username='') {
     '<button type="button" class="text-button" data-ui="forgot-password" aria-haspopup="dialog">忘记密码</button></div>'+
     '<div class="demo-buttons"><button class="quiet" data-demo="resident">居民演示</button>'+
     '<button class="quiet" data-demo="admin">管理员演示</button>'+
-    '<button class="quiet" data-demo="worker">服务人员演示</button></div></section></div>';
+    '<button class="quiet" data-demo="worker">服务人员演示</button></div>'+demoNotice+'</section></div>';
 }
 
 function openLoginAccountDialog(opener, register) {
@@ -562,7 +565,9 @@ document.addEventListener('click', async event=>{
       const form=app.querySelector('#login-form');
       form.elements.username.value=button.dataset.demo;
       form.elements.password.value='Demo2027!';
-      form.querySelector('button').focus(); return;
+      if(globalThis.elderDemoRequest) form.requestSubmit();
+      else form.querySelector('button').focus();
+      return;
     }
     if (button.dataset.order) {
       if(button.getAttribute('aria-haspopup')==='dialog'){
