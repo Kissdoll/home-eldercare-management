@@ -610,7 +610,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.resident.request(image_path),(200,source))
         self.assertEqual(self.worker.request(image_path)[0],404)
 
-    def test_new_services_and_resident_application_page_size(self):
+    def test_new_services_and_resident_order_page_size(self):
         services = self.expect(self.resident,'catalog',200)['services']
         self.assertEqual(len(services),18)
         consultation = next(item for item in services if item['name']=='上门事务咨询')
@@ -618,13 +618,15 @@ class WorkflowTests(unittest.TestCase):
             slot = (datetime.now(LOCAL_TIME)+timedelta(days=8+offset)).replace(hour=11, minute=0)
             self.expect(self.resident,'orders',201,{'elder_id':1, 'service_id':consultation['id'],
                 'slot':slot.strftime('%Y-%m-%dT%H:%M')})
-        query = 'orders?bucket=active&service_id='+str(consultation['id'])
-        first = self.expect(self.resident,query,200)
-        second = self.expect(self.resident,query+'&page=2',200)
-        self.assertEqual((first['page_size'],len(first['orders']),len(second['orders'])),(15,15,2))
-        self.assertEqual(first['total'],17)
-        self.assertTrue({o['id'] for o in first['orders']}.isdisjoint(o['id'] for o in second['orders']))
-        self.assertEqual(self.expect(self.admin,query,200)['page_size'],20)
+        for scope in ('', '&bucket=active', '&status=pending'):
+            with self.subTest(scope=scope):
+                query = 'orders?service_id='+str(consultation['id'])+scope
+                first = self.expect(self.resident,query,200)
+                second = self.expect(self.resident,query+'&page=2',200)
+                self.assertEqual((first['page_size'],len(first['orders']),len(second['orders'])),(15,15,2))
+                self.assertEqual(first['total'],17)
+                self.assertTrue({o['id'] for o in first['orders']}.isdisjoint(o['id'] for o in second['orders']))
+                self.assertEqual(self.expect(self.admin,query,200)['page_size'],20)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

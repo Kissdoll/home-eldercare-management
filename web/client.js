@@ -233,17 +233,17 @@ function watchOrderMessages(request, filters, number) {
   }, 7000);
 }
 
-function orderFilterForm(mode) {
+function orderFilterForm(mode, timeLabel) {
   const records=mode==='records';
   return '<form id="filter-form" class="filter-grid order-filter" aria-label="服务单筛选">'+
     '<div class="order-filter-fields"><div class="appointment-filter" data-calendar>'+
-    '<span class="filter-label" id="appointment-label">预约时间</span>'+
+    '<span class="filter-label" id="appointment-label">'+timeLabel+'</span>'+
     '<button class="quiet calendar-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-labelledby="appointment-label appointment-range">'+
     '<span class="calendar-size" aria-hidden="true">0000-00-00 至 0000-00-00</span>'+
     '<span id="appointment-range">全部时间</span><span class="calendar-chevron">'+
     lineIcon('<path d="m4 9 8 8 8-8"/>')+'</span></button>'+
     '<input name="start_date" type="hidden"><input name="end_date" type="hidden">'+
-    '<input name="date_preset" type="hidden"><div class="calendar-panel" role="dialog" aria-label="选择预约日期范围" hidden></div></div>'+
+    '<input name="date_preset" type="hidden"><div class="calendar-panel" role="dialog" aria-label="选择'+timeLabel+'范围" hidden></div></div>'+
     '<div class="order-filter-selects">'+
     filterSelect('服务项目','service_id',[option('','全部项目'),...catalogOptions(catalog.services)])+
     filterSelect('服务人员安排','worker_id',[option('','全部安排'),option('unassigned','待安排'),...catalogOptions(catalog.workers)])+
@@ -283,6 +283,7 @@ async function applyOrderFilters(form) {
 async function list(mode=orderMode) {
   const records=mode==='records';
   const residentRecords=records && user.role==='resident';
+  const timeLabel=residentRecords?'服务时间':'预约时间';
   orderMode=mode;
   const state=orderLists[mode];
   const {filters,page:number}=state;
@@ -306,7 +307,7 @@ async function list(mode=orderMode) {
     tabs.map(([value,label])=>'<button class="quiet" data-ui="quick-status" data-status="'+value+
       '" aria-pressed="'+((filters.status||'')===value)+'">'+html(label)+'</button>').join('')+'</div>';
   const table='<div class="scroll order-table"><table><thead><tr><th scope="col">服务单</th><th scope="col">服务对象</th>'+
-    '<th scope="col">预约时间</th><th scope="col">状态</th><th scope="col">服务人员</th>'+
+    '<th scope="col">'+timeLabel+'</th><th scope="col">状态</th><th scope="col">服务人员</th>'+
     '<th scope="col">操作</th></tr></thead><tbody>'+
     (data.orders.length?data.orders.map(o=>'<tr><td><strong>'+html(o.service_name)+'</strong><div class="muted row-code">'+
       code(o.id)+'</div></td><td>'+html(residentRecords?(o.elder_full_name || '姓名未登记'):o.elder_name)+
@@ -319,7 +320,7 @@ async function list(mode=orderMode) {
     (number<=1?'disabled':'')+'>上一页</button><button class="quiet" data-ui="next" '+
     (number*data.page_size>=data.total?'disabled':'')+'>下一页</button></div>';
   const focused=previousForm?.contains(document.activeElement)?document.activeElement:null;
-  workspaceFrame(mode,title,subtitle,'<section class="panel">'+quick+orderFilterForm(mode)+table+pager+'</section>',tools);
+  workspaceFrame(mode,title,subtitle,'<section class="panel">'+quick+orderFilterForm(mode,timeLabel)+table+pager+'</section>',tools);
   const unread = new Map(data.orders.map(order=>[order.id,order.contact_unread_messages]));
   for(const button of app.querySelectorAll('[data-ui="order-inbox"]')) updateUnread(button,unread.get(Number(button.dataset.oid)));
   watchOrderMessages(request,params,number);
@@ -468,6 +469,8 @@ function chatPanel({contact,subtitle,orderId,area}) {
 }
 
 function orderOverview(o, inDialog, message) {
+  const serviceTime=user.role==='resident' && detailReturn==='records'
+    ? ['服务时间',recordSlot(o.slot)] : ['预约时段',localSlot(o.slot)];
   const title=inDialog?'<h2 id="order-detail-dialog-title">'+html(o.service_name)+'</h2>':'<h1>'+html(o.service_name)+'</h1>';
   const exit=inDialog?closeServiceDialogButton:'<button class="quiet" data-ui="back">'+
     html(({feedback:'返回服务反馈',records:'返回'+recordsLabel(),inbox:'返回沟通中心',support:'返回联系客服',schedule:'返回日程排班',
@@ -477,7 +480,7 @@ function orderOverview(o, inDialog, message) {
     '</p>'+title+'</div>'+exit+'</div>'+
     '<p>'+statusPill(o.status)+'</p>'+
     (message?'<p class="detail-confirmation" role="status">'+html(message)+'</p>':'')+'<dl class="detail-data">'+
-    [['服务对象',html(o.elder_name)],['预约时段',localSlot(o.slot)],['服务人员',html(o.worker_name||'待安排')],
+    [['服务对象',html(o.elder_name)],serviceTime,['服务人员',html(o.worker_name||'待安排')],
       ...(o.address?[['服务地址',html(o.address)]]:[]),
       ...(o.custom_service_detail?[['具体需求',html(o.custom_service_detail),true]]:[]),...(o.note?[['申请备注',html(o.note)]]:[]),
       ...(o.outcome?[['履约结果',html(outcomes[o.outcome])],['履约记录',html(o.visit_detail)]]:[])

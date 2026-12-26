@@ -21,7 +21,7 @@ LOCAL_TIME = timezone(timedelta(hours=8))
 TOKEN_LIFETIME = 3 * 60 * 60
 CUSTOM_SERVICE = '其它'
 PAGE_SIZE = 20
-RESIDENT_APPLICATION_PAGE_SIZE = 15
+RESIDENT_ORDER_PAGE_SIZE = 15
 HISTORY_STATUSES = ('closed','rejected','cancelled')
 HISTORY_SQL = "('closed','rejected','cancelled')"
 FOLLOWUP_STATUS = {'pending': '待跟进', 'following': '跟进中', 'resolved': '已处理'}
@@ -544,7 +544,7 @@ ORDER_SUMMARY_FIELDS = ('id','elder_name','service_name','slot','status','worker
 def list_orders(db, user, query):
     resident = user['role']=='resident'
     where, args = order_filters(query, user, search_elder_name=resident)
-    limit = RESIDENT_APPLICATION_PAGE_SIZE if resident and query_value(query,'bucket')=='active' else PAGE_SIZE
+    limit = RESIDENT_ORDER_PAGE_SIZE if resident else PAGE_SIZE
     state = query_value(query, 'status')
     if state and state not in STATUS:
         raise ApiError(400, '状态筛选无效。')
