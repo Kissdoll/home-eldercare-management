@@ -68,7 +68,7 @@ def copy_runtime(output):
 
 def build(output):
     shutil.copytree(ROOT / "web", output, dirs_exist_ok=True)
-    for filename in ("browser-demo.js", "browser-worker.js"):
+    for filename in ("browser-demo.js", "browser-worker.js", "browser-demo.css"):
         shutil.copyfile(DEMO / filename, output / filename)
 
     python = output / "python"
@@ -82,6 +82,7 @@ def build(output):
     scripts = '<script src="client.js" defer></script>'
     if scripts not in index:
         raise RuntimeError("The entry point for the service desk changed.")
+    index = index.replace(scripts, '<link rel="stylesheet" href="browser-demo.css">\n' + scripts)
     index = index.replace(scripts, '<script src="browser-demo.js" defer></script>\n' + scripts)
     index = index.replace('</head>', '<meta name="robots" content="noindex">\n<link rel="icon" href="data:,">\n</head>')
     index = index.replace('正在加载服务台…', '正在载入在线演示，首次打开可能需要几秒…')

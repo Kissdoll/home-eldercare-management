@@ -45,8 +45,9 @@ function login(username='') {
   resetContent();
   account.replaceChildren();
   app.classList.remove('workspace-shell');
+  globalThis.elderDemo?.render(null);
   const demoNotice = globalThis.elderDemoRequest
-    ? '<p class="muted">在线演示使用虚构资料。退出后可切换角色，刷新页面会恢复初始数据。</p>' : '';
+    ? '<p class="muted">点击演示按钮进入服务台。可在顶部切换角色，刷新后保留本标签页的操作记录。</p>' : '';
   app.innerHTML = '<div class="login-layout"><div class="login-visual" aria-hidden="true"></div>'+
     '<section class="login"><p class="context">社区上门服务</p><h1>登录服务台</h1>'+
     '<p class="muted">查询申请进度，处理派单与履约记录。</p><form id="login-form">'+
@@ -541,6 +542,7 @@ async function returnToOrigin() {
 }
 
 async function enter() {
+  globalThis.elderDemo?.render(user);
   catalog=await api('catalog');
   feedbackFilters={}; feedbackPage=1;
   detailReturn='orders';
@@ -562,11 +564,14 @@ document.addEventListener('click', async event=>{
   if(button.closest('.service-dialog[aria-busy="true"]')) return;
   try {
     if (button.dataset.demo) {
+      if(globalThis.elderDemo){
+        await globalThis.elderDemo.select(button.dataset.demo);
+        return;
+      }
       const form=app.querySelector('#login-form');
       form.elements.username.value=button.dataset.demo;
       form.elements.password.value='Demo2027!';
-      if(globalThis.elderDemoRequest) form.requestSubmit();
-      else form.querySelector('button').focus();
+      form.querySelector('button').focus();
       return;
     }
     if (button.dataset.order) {

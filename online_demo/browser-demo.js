@@ -6,7 +6,107 @@
   let sequence = 0;
   let unavailable = false;
 
+  const controls = document.createElement('div');
+  controls.className = 'demo-tools';
+  controls.hidden = true;
+  controls.innerHTML =
+    '<div class="demo-roles" role="group" aria-label="切换演示角色">' +
+      '<button type="button" data-demo="resident">居民端</button>' +
+      '<button type="button" data-demo="admin">社区管理端</button>' +
+      '<button type="button" data-demo="worker">服务人员端</button>' +
+    '</div>' +
+    '<button type="button" id="demo-reset" aria-haspopup="dialog">' +
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" ' +
+      'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></svg>重置演示数据</button>';
+  document.getElementById('account').before(controls);
+  const roleGroup = controls.querySelector('.demo-roles');
+  const resetButton = controls.querySelector('#demo-reset');
+  const storageKey = 'elder-demo-tab:' + workerURL.pathname;
+  let tab;
+  try {
+    // Opening from another tab can copy its sessionStorage.
+    const openedFromTab = window.opener && performance.getEntriesByType('navigation')[0]?.type === 'navigate';
+    tab = openedFromTab ? crypto.randomUUID() : sessionStorage.getItem(storageKey) || crypto.randomUUID();
+    sessionStorage.setItem(storageKey, tab);
+  } catch {
+    tab = null;
+  }
+
+  function warnAboutStorage() {
+    if (document.querySelector('.demo-storage-warning')) return;
+    const warning = document.createElement('p');
+    warning.className = 'demo-storage-warning';
+    warning.setAttribute('role', 'alert');
+    warning.textContent = '浏览器存储受限，刷新后可能丢失本次操作。请允许此网站保存数据。';
+    document.querySelector('.top').after(warning);
+  }
+
+  let changing = false;
+  async function changeDemo(action, role, dialog) {
+    if (changing) return;
+    changing = true;
+    controls.inert = true;
+    app.inert = true;
+    try {
+      const next = await api('demo/' + action, {role});
+      ++viewRequest;
+      dialog?.close();
+      user = next;
+      if (user) await enter();
+      else login();
+      if (action === 'reset') toast('演示数据已重置。');
+    } finally {
+      controls.inert = false;
+      app.inert = false;
+      changing = false;
+    }
+  }
+
+  resetButton.onclick = () => {
+    const form = openProfileDialog(resetButton, {
+      title:'重置演示数据',
+      formId:'demo-reset-form',
+      description:'将清除当前标签页中的预约、聊天、评价和资料修改，恢复初始示例数据。确认重置吗？',
+      confirm:'确认重置',
+      danger:true,
+    });
+    form.onsubmit = async event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const dialog = form.closest('dialog');
+      const buttons = form.querySelectorAll('button');
+      for (const button of buttons) button.disabled = true;
+      try {
+        await changeDemo('reset', user?.role ?? null, dialog);
+      } catch (error) {
+        showError(form, error.message);
+      } finally {
+        for (const button of buttons) button.disabled = false;
+      }
+    };
+  };
+
+  globalThis.elderDemo = {
+    render(currentUser) {
+      controls.hidden = false;
+      roleGroup.hidden = !currentUser;
+      for (const button of roleGroup.querySelectorAll('button')) {
+        const selected = button.dataset.demo === currentUser?.role;
+        button.setAttribute('aria-pressed', String(selected));
+        button.disabled = selected;
+      }
+    },
+    select(role) {
+      return changeDemo('role', role);
+    },
+  };
+
   worker.addEventListener('message', ({data}) => {
+    if (data.storageWarning) {
+      warnAboutStorage();
+      return;
+    }
     const request = awaiting.get(data.id);
     if (!request) return;
     request.clear();
@@ -40,7 +140,7 @@
         clearTimeout(timer);
         awaiting.delete(id);
       }});
-      worker.postMessage({id, path, method: options.method ?? 'GET', body: options.body ?? ''});
+      worker.postMessage({id, tab, path, method: options.method ?? 'GET', body: options.body ?? ''});
     });
   };
 

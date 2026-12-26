@@ -1,0 +1,70 @@
+.demo-tools {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+}
+.demo-tools[hidden], .demo-roles[hidden], #account:empty {display: none;}
+.demo-tools:has(.demo-roles[hidden]) {justify-content: flex-end;}
+.demo-roles {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 11px;
+  background: #e8f1f0;
+}
+.demo-roles button, #demo-reset {
+  font-size: .9rem;
+  font-weight: 600;
+  white-space: nowrap;
+  min-height: 35px;
+  border: 0;
+  padding: 6px 13px;
+  background: transparent;
+  color: var(--dark);
+  border-radius: 8px;
+}
+.demo-roles button:hover:not(:disabled) {background: #fff;}
+.demo-roles button[aria-pressed="true"] {
+  background: var(--accent);
+  color: white;
+  opacity: 1;
+  cursor: default;
+}
+#demo-reset {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--mute);
+  padding-inline: 8px;
+}
+#demo-reset:hover {background: #faece9; color: #922e23;}
+.demo-storage-warning {
+  padding: 10px 16px;
+  margin: 0;
+  color: #7a3818;
+  background: #fff1df;
+  text-align: center;
+}
+@media (max-width: 930px) {
+  body:has(.workspace-shell) {--top-height: 108px;}
+  .top-inner {flex-wrap: wrap; gap: 6px 10px;}
+  .demo-tools:has(.demo-roles:not([hidden])) {
+    order: 1;
+    flex-basis: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+}
+@media (max-width: 510px) {
+  .demo-roles button, #demo-reset {font-size: .82rem; padding: 6px 7px;}
+  #demo-reset {padding-inline: 2px; gap: 3px;}
+  .demo-roles {gap: 1px;}
+}
+@media (max-width: 380px) {
+  .top-inner {padding-inline: 9px; gap: 4px 6px;}
+  .demo-roles button {padding-inline: 5px;}
+  #demo-reset svg {display: none;}
+  #account .account-name {display:none;}
+}

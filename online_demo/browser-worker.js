@@ -5,8 +5,32 @@ const inputs = [
   'app.py', 'order_chat.py', 'browser_api.py', 'schema.sql', 'seed.sql',
   'feedback.sql', 'chat.sql', 'profile.sql', 'service_catalog.sql',
 ];
+const demoFile = '/demo-data/eldercare.sqlite3';
 
-async function start() {
+async function openStorage() {
+  const database = await new Promise((resolve, reject) => {
+    const opening = indexedDB.open('eldercare-demo', 1);
+    opening.onupgradeneeded = () => {
+      const store = opening.result.createObjectStore('tabs');
+      store.createIndex('savedAt', 'savedAt');
+    };
+    opening.onsuccess = () => resolve(opening.result);
+    opening.onerror = () => reject(opening.error);
+  });
+  database.onversionchange = () => database.close();
+  return database;
+}
+
+function transaction(database, mode, operation) {
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction('tabs', mode);
+    const result = operation(tx.objectStore('tabs'));
+    tx.oncomplete = () => resolve(result.result);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function start(tab) {
   const sourceFiles = Promise.all(inputs.map(async file => {
     const response = await fetch(new URL('python/' + file, self.location.href));
     if (!response.ok) throw new Error('Missing demo resource: ' + file);
@@ -18,26 +42,71 @@ async function start() {
   for (const [file, data] of await sourceFiles) {
     pyodide.FS.writeFile('/eldercare/' + file, data);
   }
-  return pyodide.runPython(
-    "import sys\nsys.path.insert(0, '/eldercare')\nfrom browser_api import request\nrequest"
-  );
-}
 
-const api = start();
-api.catch(error => console.error('Demo runtime failed to start:', error));
-
-self.addEventListener('message', async ({data: {id, method, path, body}}) => {
+  let storage, saved;
   try {
-    const request = await api;
-    const response = request(method, path, body);
+    if (!tab) throw new Error('Tab storage is disabled.');
+    storage = await openStorage();
+    saved = await transaction(storage, 'readwrite', store => {
+      // Closed tabs lose their key. Remove abandoned snapshots on a later visit.
+      const cutoff = IDBKeyRange.upperBound(Date.now() - 7 * 86400000);
+      const stale = store.index('savedAt').getAllKeys(cutoff);
+      stale.onsuccess = () => {
+        for (const key of stale.result) if (key !== tab) store.delete(key);
+      };
+      return store.get(tab);
+    });
+  } catch (error) {
+    console.warn('Demo storage is unavailable:', error);
+    self.postMessage({storageWarning: true});
+    storage = null;
+  }
+  if (saved) {
+    pyodide.FS.mkdir('/demo-data');
+    pyodide.FS.writeFile(demoFile, saved.contents);
+  }
+  const api = pyodide.runPython(
+    "import sys\nsys.path.insert(0, '/eldercare')\nimport browser_api\nbrowser_api"
+  );
+  api.session.restore_login(saved?.login ?? '');
+
+  async function save() {
+    if (!storage) return;
+    const snapshot = {
+      contents: pyodide.FS.readFile(demoFile),
+      login: api.session.save_login(),
+      savedAt: Date.now(),
+    };
+    try {
+      await transaction(storage, 'readwrite', store => store.put(snapshot, tab));
+    } catch (error) {
+      console.warn('Could not save demo progress:', error);
+      self.postMessage({storageWarning: true});
+    }
+  }
+
+  return async ({id, method, path, body}) => {
+    const response = api.request(method, path, body);
     try {
       const [status, type, payload] = response.toJs({create_proxies: false});
+      if (method === 'POST' && status < 400) await save();
       self.postMessage({id, status, type, payload});
     } finally {
       response.destroy();
     }
-  } catch (error) {
+  };
+}
+
+// A later role change or reset must wait for all earlier writes to finish.
+let ready;
+let queue = Promise.resolve();
+self.addEventListener('message', ({data}) => {
+  if (!ready) ready = start(data.tab);
+  queue = queue.then(async () => {
+    const handle = await ready;
+    await handle(data);
+  }).catch(error => {
     console.error('Demo request failed:', error);
-    self.postMessage({id, failed: true});
-  }
+    self.postMessage({id: data.id, failed: true});
+  });
 });

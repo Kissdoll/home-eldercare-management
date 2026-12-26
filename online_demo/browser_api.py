@@ -4,12 +4,16 @@ from collections import deque
 from email.message import Message
 from http.cookies import SimpleCookie
 from io import BytesIO
+import json
 from pathlib import Path
+import secrets
 from threading import Lock
+import time
 
-from app import Handler, ServiceServer, initialize
+from app import Handler, ServiceServer, TOKEN_LIFETIME, database, initialize
 
 DEMO_DB = Path("/demo-data/eldercare.sqlite3")
+DEMO_USERS = {"resident": 1, "admin": 2, "worker": 3}
 
 
 class DemoSession:
@@ -21,6 +25,37 @@ class DemoSession:
         self.session_lock = Lock()
         self.reset_attempts = deque()
         self.cookie = ""
+
+    def save_login(self):
+        token = self.cookie.removeprefix("elder_session=")
+        current = self.sessions.get(token)
+        if not current:
+            return ""
+        user_id, deadline, salt = current
+        # Monotonic clocks start over when the worker restarts.
+        expires = time.time() + deadline - time.monotonic()
+        return json.dumps([user_id, expires, salt])
+
+    def activate(self, user_id, salt, remaining):
+        self.sessions.clear()
+        self.cookie = ""
+        if remaining > 0:
+            token = secrets.token_urlsafe(32)
+            self.sessions[token] = (user_id, time.monotonic() + remaining, salt)
+            self.cookie = f"elder_session={token}"
+
+    def restore_login(self, saved):
+        if saved:
+            user_id, expires, salt = json.loads(saved)
+            self.activate(user_id, salt, min(TOKEN_LIFETIME, expires - time.time()))
+
+    def select_role(self, role):
+        if role not in DEMO_USERS:
+            raise ValueError("Unknown demo role")
+        with database(self.db_path) as db:
+            row = db.execute("SELECT id, salt FROM users WHERE id=? AND role=?",
+                             (DEMO_USERS[role], role)).fetchone()
+        self.activate(row["id"], row["salt"], TOKEN_LIFETIME)
 
 
 initialize(DEMO_DB)
@@ -48,4 +83,16 @@ class DemoRequest(Handler):
 
 
 def request(method, path, body):
+    global session
+    if method == "POST" and path in ("/api/demo/role", "/api/demo/reset"):
+        role = json.loads(body).get("role")
+        if path == "/api/demo/reset":
+            fresh = DEMO_DB.with_suffix(".new")
+            fresh.unlink(missing_ok=True)
+            initialize(fresh)
+            fresh.replace(DEMO_DB)
+            session = DemoSession()
+        if role is not None:
+            session.select_role(role)
+        return DemoRequest("GET", "/api/session", "").response
     return DemoRequest(method, path, body).response
