@@ -2,8 +2,8 @@ const runtime = new URL('./runtime/', self.location.href);
 importScripts(new URL('pyodide.js', runtime).href);
 
 const inputs = [
-  'app.py', 'order_chat.py', 'browser_api.py', 'schema.sql', 'seed.sql',
-  'feedback.sql', 'chat.sql', 'profile.sql', 'service_catalog.sql',
+  'app.py', 'order_chat.py', 'v2_features.py', 'migration.py', 'seed_complaint_examples.py', 'browser_api.py', 'schema.sql', 'seed.sql',
+  'feedback.sql', 'chat.sql', 'profile.sql', 'service_catalog.sql', 'v2_extensions.sql',
 ];
 const demoFile = '/demo-data/eldercare.sqlite3';
 

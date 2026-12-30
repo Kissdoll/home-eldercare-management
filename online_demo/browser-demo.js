@@ -11,7 +11,8 @@
   controls.hidden = true;
   controls.innerHTML =
     '<div class="demo-roles" role="group" aria-label="切换演示角色">' +
-      '<button type="button" data-demo="resident">居民端</button>' +
+      '<button type="button" data-demo="elder">老人端</button>' +
+      '<button type="button" data-demo="family">家属端</button>' +
       '<button type="button" data-demo="admin">社区管理端</button>' +
       '<button type="button" data-demo="worker">服务人员端</button>' +
     '</div>' +
@@ -55,7 +56,7 @@
       user = next;
       if (user) await enter();
       else login();
-      if (action === 'reset') toast('演示数据已重置。');
+      if (action === 'reset') { bookingDraft.clearDemo(); publicCache = null; toast('演示数据已重置。'); }
     } finally {
       controls.inert = false;
       app.inert = false;
@@ -75,7 +76,7 @@
       event.preventDefault();
       event.stopPropagation();
       const dialog = form.closest('dialog');
-      const buttons = form.querySelectorAll('button');
+      const buttons = dialog.querySelectorAll('button');
       for (const button of buttons) button.disabled = true;
       try {
         await changeDemo('reset', user?.role ?? null, dialog);

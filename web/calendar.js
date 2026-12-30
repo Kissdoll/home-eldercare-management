@@ -59,6 +59,22 @@ const appointmentCalendar = (() => {
     const endInput = root.querySelector('[name="end_date"]');
     const presetInput = root.querySelector('[name="date_preset"]');
     let month, choosing, start, end;
+    let geometryEvents;
+    function placePanel() {
+      if (!panel.isConnected) { geometryEvents?.abort(); return; }
+      const margin=10, box=trigger.getBoundingClientRect();
+      const vw=document.documentElement.clientWidth, vh=window.innerHeight;
+      const small=vw<=600;
+      // On a small screen place the picker centrally rather than below the fold.
+      const width=Math.min(small ? 480 : 700, vw-2*margin);
+      panel.style.width=width+'px';
+      panel.style.maxHeight=Math.max(1,vh-2*margin)+'px';
+      const height=panel.getBoundingClientRect().height;
+      const top=small ? (vh-height)/2 :
+        (box.bottom+7+height<=vh-margin ? box.bottom+7 : box.top-height-7);
+      panel.style.left=Math.max(margin, Math.min(small ? (vw-width)/2 : box.left, vw-width-margin))+'px';
+      panel.style.top=Math.max(margin,Math.min(top, vh-height-margin))+'px';
+    }
 
     function updateLabel() {
       const [from, to] = [startInput.value, endInput.value];
@@ -66,6 +82,7 @@ const appointmentCalendar = (() => {
     }
 
     function close(focus = false) {
+      geometryEvents?.abort();
       panel.hidden = true;
       trigger.setAttribute('aria-expanded', 'false');
       if (focus) trigger.focus();
@@ -73,7 +90,9 @@ const appointmentCalendar = (() => {
 
     function draw(focusSelector) {
       const active = choosing ? '自定义' : presetInput.value;
-      panel.innerHTML = '<div class="calendar-presets" aria-label="快捷日期">' +
+      panel.innerHTML = '<div class="care-dialog-head"><strong>' + panel.getAttribute('aria-label') + '</strong>' +
+        '<button type="button" class="care-layer-close" aria-label="关闭" title="关闭" data-calendar-close>×</button></div>' +
+        '<div class="calendar-scroll"><div class="calendar-presets" aria-label="快捷日期">' +
         presets.map(label => '<button type="button" data-preset="' + label + '" aria-pressed="' +
           (active === label) + '">' + label + '</button>').join('') +
         '</div><div class="calendar-content"><div class="calendar-header">' +
@@ -83,8 +102,9 @@ const appointmentCalendar = (() => {
         '<div class="calendar-months">' + monthHtml(month, today, start, end, choosing && !end) +
         monthHtml(shiftMonth(month, 1), today, start, end, choosing && !end) + '</div>' +
         '<p class="calendar-footer">' + (start ? start + (end ? ' 至 ' + end : ' 至 待选择') : '不限日期') +
-        ' · 北京时间</p></div>';
-      if (focusSelector) panel.querySelector(focusSelector)?.focus();
+        ' · 北京时间</p></div></div>';
+      placePanel();
+      if (focusSelector) panel.querySelector(focusSelector)?.focus({preventScroll:true});
     }
 
     function commit(preset, picked) {
@@ -110,6 +130,11 @@ const appointmentCalendar = (() => {
       month = monthStart(start || today);
       panel.hidden = false;
       trigger.setAttribute('aria-expanded', 'true');
+      geometryEvents?.abort();
+      geometryEvents=new AbortController();
+      const opts={signal:geometryEvents.signal,passive:true};
+      window.addEventListener('resize',placePanel,opts);
+      window.addEventListener('scroll',placePanel,opts);
       draw('[data-preset][aria-pressed="true"]');
     };
 
@@ -125,6 +150,7 @@ const appointmentCalendar = (() => {
     panel.onclick = event => {
       const button = event.target.closest('button');
       if (!button) return;
+      if (button.hasAttribute('data-calendar-close')) { close(true); return; }
       const {preset, month: shift, day} = button.dataset;
       if (preset === '自定义') {
         choosing = true;

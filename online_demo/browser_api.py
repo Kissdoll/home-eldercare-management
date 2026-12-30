@@ -11,19 +11,22 @@ from threading import Lock
 import time
 
 from app import Handler, ServiceServer, TOKEN_LIFETIME, database, initialize
+from seed_complaint_examples import import_examples
 
 DEMO_DB = Path("/demo-data/eldercare.sqlite3")
-DEMO_USERS = {"resident": 1, "admin": 2, "worker": 3}
+DEMO_USERS = {"elder": ("elder",), "family": ("family", "resident"), "admin": ("admin",), "worker": ("worker",)}
 
 
 class DemoSession:
     limit_password_resets = ServiceServer.limit_password_resets
+    limit_visit_verification = ServiceServer.limit_visit_verification
 
     def __init__(self):
         self.db_path = DEMO_DB
         self.sessions = {}
         self.session_lock = Lock()
         self.reset_attempts = deque()
+        self.verify_attempts = deque()
         self.cookie = ""
 
     def save_login(self):
@@ -53,12 +56,25 @@ class DemoSession:
         if role not in DEMO_USERS:
             raise ValueError("Unknown demo role")
         with database(self.db_path) as db:
-            row = db.execute("SELECT id, salt FROM users WHERE id=? AND role=?",
-                             (DEMO_USERS[role], role)).fetchone()
+            row = next((r for name in DEMO_USERS[role] if (r := db.execute("SELECT id, salt FROM users WHERE username=? AND role=?", (name, role)).fetchone())), None)
+        if row is None:
+            with database(self.db_path) as db:
+                row = db.execute("SELECT id,salt FROM users WHERE role=? ORDER BY id LIMIT 1", (role,)).fetchone()
+        if row is None:
+            raise ValueError("Demo account unavailable")
         self.activate(row["id"], row["salt"], TOKEN_LIFETIME)
 
 
-initialize(DEMO_DB)
+def initialize_demo(path):
+    # Only seed newly created browser demos; never overwrite a saved tab snapshot.
+    new = not path.exists()
+    initialize(path)
+    if new:
+        with database(path) as db:
+            import_examples(db, apply=True)
+
+
+initialize_demo(DEMO_DB)
 session = DemoSession()
 
 
@@ -89,7 +105,7 @@ def request(method, path, body):
         if path == "/api/demo/reset":
             fresh = DEMO_DB.with_suffix(".new")
             fresh.unlink(missing_ok=True)
-            initialize(fresh)
+            initialize_demo(fresh)
             fresh.replace(DEMO_DB)
             session = DemoSession()
         if role is not None:

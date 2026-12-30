@@ -77,7 +77,7 @@ const orderChat = (() => {
     let refreshing = false;
     let selectFirst = openFirst;
     let refreshingChannels = false;
-    let image=null, imageRequest=0, voice=null, photoPreview=null;
+    let image=null, imageRequest=0, voice=null, photoPreview=null, emojiGeometry;
     let today=messageDate(new Date());
 
     const isCurrent = state => connected && root.isConnected && active === state;
@@ -116,7 +116,7 @@ const orderChat = (() => {
       dialog.className='chat-photo-dialog';
       dialog.setAttribute('aria-labelledby','chat-photo-title');
       dialog.innerHTML='<header><h2 id="chat-photo-title">图片预览</h2>'+
-        '<button type="button" class="quiet" aria-label="关闭图片预览" autofocus>关闭</button></header>'+
+        '<button type="button" class="care-layer-close" aria-label="关闭" title="关闭" autofocus>×</button></header>'+
         '<div class="chat-photo-frame"><img alt="聊天图片放大预览"><p role="status" hidden>图片暂时无法加载。</p></div>';
       const enlarged=dialog.querySelector('img');
       enlarged.addEventListener('error',()=>{
@@ -141,7 +141,7 @@ const orderChat = (() => {
       },{once:true});
       root.append(dialog);
       photoPreview=dialog;
-      dialog.showModal();
+      showCareDialog(dialog);
     }
 
     function createEntry(message, state) {
@@ -151,11 +151,13 @@ const orderChat = (() => {
       const date = messageDate(sentAt);
       row.dataset.sentAt = sentAt.getTime();
       row.dataset.day = date.dayStart;
+      const roleTag = message.sender_role_label ? '<span class="chat-role-tag">'+escape(message.sender_role_label)+'</span>' : '';
       row.innerHTML = '<time class="chat-message-time" datetime="'+escape(message.created_at)+'">'+
         messageTime(date,today)+'</time><div class="chat-entry-message">'+
         '<span class="chat-avatar" role="img" aria-label="'+(message.mine?'我':'对方')+'">'+
         escape(Array.from(message.sender_name)[0] || '人')+'</span>'+
-        '<div class="chat-bubble"><p class="chat-message-body"></p></div></div>';
+        '<div class="chat-bubble"><div class="muted chat-sender-meta">'+
+        escape(message.sender_name)+roleTag+'</div><p class="chat-message-body"></p></div></div>';
       const body=row.querySelector('p');
       body.textContent=message.body;
       body.hidden=!message.body;
@@ -416,12 +418,35 @@ const orderChat = (() => {
         }
       };
       form.querySelector('[data-chat-remove]').onclick=()=>{clearImage();setNotice();};
+      const placeEmojis=()=>{
+        const box=emojiToggle.getBoundingClientRect(), r=emojiPicker.getBoundingClientRect();
+        const margin=8, vw=document.documentElement.clientWidth, vh=window.innerHeight;
+        const above=box.top-r.height-6;
+        emojiPicker.style.left=Math.max(margin,Math.min(box.left,vw-r.width-margin))+'px';
+        emojiPicker.style.top=Math.max(margin,Math.min(above>=margin?above:box.bottom+6,vh-r.height-margin))+'px';
+      };
       const showEmojis=show=>{
+        emojiGeometry?.abort();
         emojiPicker.hidden=!show;
         emojiToggle.setAttribute('aria-expanded',show);
+        if(show){
+          placeEmojis(); emojiGeometry=new AbortController();
+          const opts={signal:emojiGeometry.signal,passive:true};
+          window.addEventListener('resize',placeEmojis,opts);
+          window.addEventListener('scroll',placeEmojis,opts);
+          document.addEventListener('pointerdown',e=>{
+            if(!emojiPicker.contains(e.target)&&!emojiToggle.contains(e.target))showEmojis(false);
+          },{signal:emojiGeometry.signal});
+        }
       };
-      emojiToggle.onclick=()=>showEmojis(emojiPicker.hidden);
+      emojiToggle.onclick=()=>{
+        showEmojis(emojiPicker.hidden);
+        if (!emojiPicker.hidden) emojiPicker.querySelector('[data-emoji-close]').focus({preventScroll:true});
+      };
       emojiPicker.onclick=event=>{
+        if (event.target.closest('[data-emoji-close]')) {
+          showEmojis(false); emojiToggle.focus({preventScroll:true}); return;
+        }
         const emoji=event.target.closest('[data-emoji]')?.dataset.emoji;
         if(!emoji) return;
         insertText(emoji);
@@ -525,6 +550,7 @@ const orderChat = (() => {
     function stop() {
       connected = false;
       clearInterval(timer);
+      emojiGeometry?.abort();
       if(voice) voice.abort();
       if(photoPreview?.open) photoPreview.close();
       clearImage();

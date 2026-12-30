@@ -29,6 +29,10 @@ RUNTIME_FILES = (
 PYTHON_FILES = (
     "app.py",
     "order_chat.py",
+    "v2_features.py",
+    "migration.py",
+    "seed_complaint_examples.py",
+    "v2_extensions.sql",
     "schema.sql",
     "seed.sql",
     "feedback.sql",

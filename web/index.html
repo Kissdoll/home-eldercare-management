@@ -3,19 +3,34 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>居家养老服务台</title>
+<title>居家养老服务台 v2</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="workspace.css">
 <link rel="stylesheet" href="design.css">
+<link rel="stylesheet" href="v2.css">
 <script src="calendar.js" defer></script>
+<script src="speech.js" defer></script>
 <script src="chat.js" defer></script>
 <script src="workspace.js" defer></script>
 <script src="profile.js" defer></script>
+<script src="v2_ui.js" defer></script>
 <script src="client.js" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#app">跳到主要内容</a>
-<header class="top"><div class="top-inner"><span class="brand-icon" aria-hidden="true">家</span><span class="brand">居家养老服务台</span><div id="account"></div></div></header>
+<header class="top">
+  <div class="top-inner">
+    <span class="brand-icon" aria-hidden="true">家</span>
+    <span class="brand">居家养老服务台 <small class="version-tag">v2 · 课程演示</small></span>
+    <div class="top-global-tools">
+      <button type="button" class="sos-button" data-global="emergency" aria-haspopup="dialog">紧急求助</button>
+      <button type="button" class="quiet care-toggle" data-global="care-mode" aria-pressed="false" title="切换大字高对比长辈关怀模式">关怀大字</button>
+    </div>
+    <div id="local-demo-roles" class="local-demo-roles" role="group" aria-label="演示角色快速切换" hidden></div>
+    <div id="account"></div>
+  </div>
+</header>
 <main id="app" class="shell" tabindex="-1"><p>正在加载服务台…</p></main>
 <div class="toast" id="notice" role="status" aria-live="polite"></div>
 </body>

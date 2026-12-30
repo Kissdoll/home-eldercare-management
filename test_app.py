@@ -1,632 +1,612 @@
-import concurrent.futures
+"""End-to-end automated tests for Home Eldercare Management v2 (4-role + Package B)."""
+import base64
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from http.cookiejar import CookieJar
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from threading import Thread
-from urllib.error import HTTPError
-from urllib.parse import urlencode
-from uuid import uuid4
-from urllib.request import HTTPCookieProcessor, Request, build_opener
-import base64
 import json
-from contextlib import closing
-import sqlite3
+from pathlib import Path
+import tempfile
+import threading
 import unittest
+from urllib.error import HTTPError
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 
-from app import LOCAL_TIME, ServiceServer, initialize
+import app
+from populate_chat import populate_support_chats, populate_visit_chats
+from populate_orders import populate, populate_new_services
+
+
+def future_slot(days=5, hour=10):
+    dt = datetime.now(app.LOCAL_TIME) + timedelta(days=days)
+    return dt.strftime('%Y-%m-%d') + f'T{hour:02d}:00'
+
+
+def fixture_identity():
+    digits = '99999919800101001'
+    check = '10X98765432'[sum(int(v)*w for v,w in zip(digits,(7,9,10,5,8,4,2,1,6,3,7,9,10,5,8,4,2)))%11]
+    return {'identity_number':digits+check,'residence':'测试社区虚构地址 1 号','marital_status':'不便透露'}
+
+def fixture_signature():
+    import struct,zlib
+    def chunk(tag,data):
+        return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data)&0xffffffff)
+    width,height=32,16
+    pixels=b''.join(b'\x00'+bytes(0 if x==y or x==y+5 else 255 for x in range(width)) for y in range(height))
+    png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',width,height,8,0,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
+    return {'kind':'signature','mime':'image/png','data':base64.b64encode(png).decode('ascii')}
+
 
 class Client:
-    def __init__(self, url):
-        self.base = url
+    def __init__(self, base):
+        self.base = base
         self.opener = build_opener(HTTPCookieProcessor(CookieJar()))
 
-    def request(self, path, data=None):
-        content = json.dumps(data).encode() if data is not None else None
-        headers = {'Content-Type':'application/json'} if content else {}
-        request = Request(self.base+'/api/'+path, data=content, headers=headers)
+    def req(self, path, payload=None, method=None, headers=None):
+        data = json.dumps(payload).encode('utf-8') if payload is not None else None
+        req_headers = {'Content-Type': 'application/json'} if data is not None else {}
+        if headers:
+            req_headers.update(headers)
+        req = Request(self.base + path, data=data, headers=req_headers, method=method or ('POST' if data is not None else 'GET'))
         try:
-            response = self.opener.open(request, timeout=8)
-        except HTTPError as exc:
-            response = exc
-        with response:
-            if response.headers.get_content_type()=='image/jpeg':
-                return response.status,response.read()
-            return response.status, json.load(response)
+            with self.opener.open(req) as resp:
+                raw = resp.read()
+                ctype = resp.headers.get('Content-Type', '')
+                return resp.status, (json.loads(raw) if 'application/json' in ctype else raw)
+        except HTTPError as err:
+            raw = err.read()
+            try:
+                body = json.loads(raw)
+            except Exception:
+                body = raw
+            return err.code, body
 
-class WorkflowTests(unittest.TestCase):
+    def login(self, username, password='Demo2027!'):
+        return self.req('/api/login', {'username': username, 'password': password})
+
+
+class V2WorkflowTests(unittest.TestCase):
     def setUp(self):
-        self.temp = TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.db = Path(self.temp.name)/'fresh.sqlite3'
-        initialize(self.db)
-        self.server = ServiceServer(('127.0.0.1',0),self.db)
-        self.thread = Thread(target=self.server.serve_forever,daemon=True)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / 'test_v2.sqlite3'
+        app.initialize(self.db_path)
+        self.server = app.ServiceServer(('127.0.0.1', 0), self.db_path)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.addCleanup(self.stop_server)
-        self.url = f'http://127.0.0.1:{self.server.server_port}'
-        self.resident = self.login('resident')
-        self.admin = self.login('admin')
-        self.worker = self.login('worker')
-        self.slot = (datetime.now(LOCAL_TIME)+timedelta(days=12)).replace(hour=10,minute=0).strftime('%Y-%m-%dT%H:%M')
+        self.base = f'http://127.0.0.1:{self.server.server_port}'
 
-    def stop_server(self):
+    def tearDown(self):
         self.server.shutdown()
-        self.thread.join()
         self.server.server_close()
+        self.tmp.cleanup()
 
-    def login(self, username):
-        c = Client(self.url)
-        self.expect(c,'login',200,{'username':username,'password':'Demo2027!'})
+    def client(self, username=None):
+        c = Client(self.base)
+        if username:
+            status, _ = c.login(username)
+            self.assertEqual(status, 200)
         return c
 
-    def expect(self, client, path, status, data=None):
-        code, body = client.request(path,data)
-        self.assertEqual(status,code,body)
-        return body
+    def test_elder_adds_multiple_delegates_without_overwriting_permissions(self):
+        anonymous = self.client()
+        pwd = 'TestPass123!'
+        self.assertEqual(anonymous.req('/api/register', {
+            'role':'elder','username':'elder_test29','name':'测试老人','address':'虚构地址',
+            'new_password':pwd,'confirm_password':pwd})[0],201)
+        elder = self.client()
+        self.assertEqual(elder.login('elder_test29',pwd)[0],200)
+        eid = elder.req('/api/session')[1]['elder_id']
+        url = '/api/elder/consents'
+        booking = dict(family_username='resident',relationship='邻居',can_book=True,can_view_health=False)
+        health = dict(family_username='resident2',relationship='朋友的女儿',can_book=False,can_view_health=True)
+        self.assertEqual(anonymous.req(url,booking)[0],401)
+        for role in ('family','admin','worker'):
+            self.assertEqual(self.client(role).req(url,booking)[0],403)
+        for name in ('elder','worker2','admin','fam%','no_such_user',''):
+            code = elder.req(url,{**booking,'family_username':name})[0]
+            self.assertEqual(code,404 if name else 400)
+        for bad in ({'can_view_health':'false'}, {'can_book':1}, {'can_book':None},
+                    {'can_book':False}, {'relationship':''}):
+            self.assertEqual(elder.req(url,{**booking,**bad})[0],400)
+        self.assertEqual(elder.req(url,{k:v for k,v in booking.items() if k!='can_view_health'})[0],400)
+        self.assertEqual(elder.req(url)[1]['consents'],[])
 
-    def create(self, elder=1, slot=None):
-        result = self.expect(self.resident,'orders',201,{'elder_id':elder,'service_id':1,'slot':slot or self.slot})
-        return result['id']
+        for count, payload in enumerate((booking,health),1):
+            code,data=elder.req(url,payload)
+            self.assertEqual(code,201)
+            self.assertEqual(set(data),{'elder','consents','visit_brief'})
+            self.assertEqual(data['elder']['id'],eid)
+            self.assertEqual(len(data['consents']),count)
+        rows={r['username']:r for r in data['consents']}
+        self.assertEqual((rows['family']['relationship'],rows['family']['can_book'],rows['family']['can_view_health']),('邻居',1,0))
+        self.assertEqual((rows['family2']['relationship'],rows['family2']['can_book'],rows['family2']['can_view_health']),('朋友的女儿',0,1))
+        self.assertEqual(elder.req(url,{**health,'family_username':'family'})[0],409)
+        self.assertEqual(elder.req(url)[1]['consents'],data['consents'])
+        order={'elder_id':eid,'service_id':1,'slot':future_slot(8,12)}
+        self.assertEqual(self.client('family').req('/api/orders',order)[0],201)
+        self.assertEqual(self.client('family2').req('/api/orders',order)[0],403)
+        self.assertIn('未开放',self.client('family').req(f'/api/profile/elders/{eid}')[1]['health_status'])
 
-    def step(self, client, oid, action, expected, data=None):
-        result = self.expect(client,f'orders/{oid}/{action}',200,data or {})
-        if expected:
-            self.assertEqual(expected,result['status'])
-        return result
+        path=f"{url}/{rows['family']['user_id']}"
+        self.assertEqual(elder.req(path,{'can_view_health':'false'})[0],400)
+        self.assertEqual(elder.req(path,{'consent_status':'revoked'})[0],200)
+        self.assertEqual(elder.req(path,{'consent_status':'active'})[0],400)
+        self.assertEqual(elder.req(url,booking)[0],409)
+        self.assertEqual(self.client('family').req('/api/orders',order)[0],403)
+        with app.database(self.db_path) as db:
+            records=db.execute("SELECT event,consent_status,can_book,can_view_health,actor_id FROM elder_consent_events WHERE elder_id=? ORDER BY id",(eid,)).fetchall()
+            actor=db.execute("SELECT user_id FROM elders WHERE id=?",(eid,)).fetchone()[0]
+            self.assertEqual([tuple(r) for r in records],[
+                ('add','active',1,0,actor),('add','active',0,1,actor),('update','revoked',0,0,actor)])
 
-    def test_complete_workflow_and_persistence(self):
-        oid = self.create()
-        self.step(self.admin,oid,'approve','approved')
-        self.step(self.admin,oid,'assign','assigned',{'worker_id':3})
-        accepted = self.step(self.worker,oid,'accept','accepted')
-        self.assertIn('start',{item['key'] for item in accepted['actions']})
-        self.assertNotIn('visit',{item['key'] for item in accepted['actions']})
-        self.expect(self.resident,f'orders/{oid}/confirm',409,{})
-        started = self.step(self.worker,oid,'start','submitted')
-        self.assertIn('visit',{item['key'] for item in started['actions']})
-        self.step(self.worker,oid,'visit','submitted',{'outcome':'completed','note':'完成助洁'})
-        self.expect(self.worker,f'orders/{oid}/visit',409,{'outcome':'completed','note':'重复记录'})
-        final = self.step(self.resident,oid,'confirm','closed')
-        self.assertEqual(final['outcome'],'completed')
-        self.assertEqual([e['action'] for e in final['events']],['confirm','visit','start','accept','assign','approve','create'])
-        self.assertEqual(self.expect(self.worker,f'orders/{oid}',200)['address'],'')
-        with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute('SELECT status FROM orders WHERE id=?',(oid,)).fetchone()[0],'closed')
-            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
-            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
+    def test_elder_add_does_not_replace_pending_application_or_evidence(self):
+        fam=self.client('family2');elder=self.client('elder')
+        self.assertEqual(fam.req('/api/profile/elders/link',{'elder_username':'elder','relationship':'朋友'})[0],201)
+        req={'family_username':'family2','relationship':'邻居','can_book':True,'can_view_health':False}
+        original=elder.req('/api/elder/consents')[1]['consents']
+        self.assertEqual(elder.req('/api/elder/consents',req)[0],409)
+        self.assertEqual(elder.req('/api/elder/consents')[1]['consents'],original)
+        # A previously archived community-verification item also cannot be replaced via add.
+        with app.database(self.db_path,write=True) as db:
+            db.execute("UPDATE elder_access SET consent_status='pending_verify',can_book=0,can_view_health=0 WHERE elder_id=1 AND user_id=7")
+            app.save_consent_evidence(db,7,1,app.parse_consent_evidence({'consent_evidence':fixture_signature()}))
+            expected=tuple(db.execute("SELECT * FROM elder_consent_evidence WHERE elder_id=1 AND family_user_id=7").fetchone())
+        self.assertEqual(elder.req('/api/elder/consents',req)[0],409)
+        flagged={r['user_id']:r['requires_community_review'] for r in elder.req('/api/elder/consents')[1]['consents']}
+        self.assertIs(flagged[7],True)
+        self.assertIs(flagged[5],False)
+        self.assertEqual(elder.req('/api/elder/consents/7',{'consent_status':'active','can_book':True})[0],409)
+        with app.database(self.db_path) as db:
+            self.assertEqual(tuple(db.execute("SELECT * FROM elder_consent_evidence WHERE elder_id=1 AND family_user_id=7").fetchone()),expected)
+            self.assertEqual(tuple(db.execute("SELECT consent_status,can_book,can_view_health FROM elder_access WHERE elder_id=1 AND user_id=7").fetchone()),('pending_verify',0,0))
 
-    def test_resident_can_complete_started_service(self):
-        oid = self.create()
-        self.step(self.admin,oid,'approve','approved')
-        self.step(self.admin,oid,'assign','assigned',{'worker_id':3})
-        self.step(self.worker,oid,'accept','accepted')
-        self.expect(self.resident,f'orders/{oid}/start',403,{})
-        self.step(self.worker,oid,'start','submitted')
-        self.expect(self.worker,f'orders/{oid}/start',409,{})
-        result = self.step(self.resident,oid,'confirm','closed')
-        self.assertEqual(result['outcome'],'completed')
-        self.assertEqual(result['visit_detail'],'申请人确认服务完成。')
-        self.assertTrue(result['can_review'])
-        self.expect(self.worker,f'orders/{oid}/visit',409,{'outcome':'completed','note':'已结束'})
+    def test_confidential_complaints_paginate_after_scope_and_filter(self):
+        elder, other, admin = [self.client(name) for name in ('elder','elder2','admin')]
+        with app.database(self.db_path,write=True) as db:
+            db.executemany("INSERT INTO complaints(reporter_id,reporter_role,category,content,status) VALUES(?,'elder','其他服务异议',?,?)",
+                           [(1,'测试记录'+str(i),'open' if i % 2 else 'resolved') for i in range(23)] +
+                           [(6,'另一个老人的记录','open') for _ in range(4)])
+        identifiers=[]
+        for page,size in ((1,10),(2,10),(3,3),(4,0)):
+            code,body = elder.req(f'/api/complaints?page={page}')
+            self.assertEqual(code,200)
+            self.assertEqual((body['page'],body['page_size'],body['pages'],body['total']),(page,10,3,23))
+            self.assertEqual(len(body['complaints']),size)
+            self.assertTrue(all(r['reporter_id']==1 for r in body['complaints']))
+            identifiers.extend(r['id'] for r in body['complaints'])
+        self.assertEqual(len(set(identifiers)),23)
+        self.assertEqual(other.req('/api/complaints')[1]['total'],4)
+        self.assertEqual(admin.req('/api/complaints?page=3')[1]['total'],27)
+        last = elder.req('/api/complaints?status=resolved&page=2')[1]
+        self.assertEqual((last['total'],last['pages'],len(last['complaints'])),(12,2,2))
+        self.assertEqual(self.client('family').req('/api/complaints')[1]['total'],0)
+        self.assertEqual(self.client('worker').req('/api/complaints?page=2')[0],403)
+        self.assertEqual(elder.req('/api/complaints?status=invalid')[0],400)
+        self.assertEqual(elder.req('/api/complaints?page=0')[0],400)
 
-    def test_personal_profile_switch_and_password(self):
-        another_session = self.login('resident')
-        profile = self.expect(self.resident,'profile',200)
-        self.assertEqual((profile['gender'],profile['age'],profile['phone'],profile['email']), ('',None,'',''))
-        self.expect(self.resident,'profile',400,{'name':'陈宁','email':'invalid'})
-        self.expect(self.resident,'profile',400,{'name':'陈宁','age':151})
-        self.expect(self.resident,'profile',409,{'name':'陈宁','username':'admin'})
-        updated = self.expect(self.resident,'profile',200,{
-            'name':'陈宁同学','username':'resident-new','gender':'女','age':42,
-            'phone':'010-12345678','email':'chen@example.test','role':'admin'
+    def test_feedback_support_and_order_pages_share_size_and_stable_ids(self):
+        populate(self.db_path)
+        admin=self.client('admin')
+        for path,items,key in (('feedback','reviews',lambda r:r['order_id']),('support/orders','threads',lambda r:(r['order_id'],r['thread_key'])),('orders','orders',lambda r:r['id'])):
+            first=admin.req('/api/'+path+'?page=1')[1];second=admin.req('/api/'+path+'?page=2')[1]
+            with self.subTest(path=path):
+                self.assertGreater(first['total'],10)
+                self.assertEqual(len(first[items]),10)
+                self.assertEqual(first['page_size'],second['page_size'])
+                self.assertEqual((first['page_size'],first['pages']),(10,(first['total']+9)//10))
+                self.assertTrue(set(map(key,first[items])).isdisjoint(map(key,second[items])))
+
+    # 1. Public Overview, Emergency SOS & Desensitized Visit Code Verification (P0 #1 & #2)
+    def test_public_overview_and_visit_code_verification_privacy(self):
+        anon = self.client()
+        status, overview = anon.req('/api/public/overview')
+        self.assertEqual(status, 200)
+        self.assertEqual(len(overview['services']), 18)
+        self.assertTrue(overview['official_hotline'])
+        self.assertGreaterEqual(len(overview['emergency_contacts']), 3)
+        self.assertTrue(all('price_hint' in s and 'scope_included' in s for s in overview['services']))
+
+        # Seed order #3 has active code 482916
+        status, res = anon.req('/api/public/verify?code=482916')
+        self.assertEqual(status, 200)
+        self.assertTrue(res['valid'])
+        self.assertEqual(res['worker_name'], '周敏')
+        self.assertNotIn('address', res)
+        self.assertNotIn('phone', res)
+        self.assertNotIn('长青楼', json.dumps(res, ensure_ascii=False))
+
+        # Invalid format / non-existent code
+        status, bad = anon.req('/api/public/verify?code=000000')
+        self.assertEqual(status, 200)
+        self.assertFalse(bad['valid'])
+
+        # Reassigning order #3 immediately invalidates old visit code and issues a new one
+        admin = self.client('admin')
+        st, reassigned = admin.req('/api/orders/3/reassign', {
+            'worker_id': 4, 'note': '原人员临时调整', 'reassignment_plan': '改由许乐按原时间上门'
         })
-        self.assertEqual((updated['username'],updated['gender'],updated['age']), ('resident-new','女',42))
-        self.expect(Client(self.url),'login',401,{'username':'resident','password':'Demo2027!'})
-        self.expect(Client(self.url),'login',200,{'username':'resident-new','password':'Demo2027!'})
-        self.assertEqual(updated['role'],'resident')
-        self.assertEqual(self.expect(another_session,'profile',200),updated)
-        self.assertEqual(self.expect(self.admin,'profile',200)['name'],'林岚')
+        self.assertEqual(st, 200)
+        self.assertNotEqual(reassigned['visit_code'], '482916')
+        self.assertEqual(reassigned['reassignment_plan'], '改由许乐按原时间上门')
+        _, old_check = anon.req('/api/public/verify?code=482916')
+        self.assertFalse(old_check['valid'])
+        _, new_check = anon.req('/api/public/verify?code=' + reassigned['visit_code'])
+        self.assertTrue(new_check['valid'])
+        self.assertEqual(new_check['worker_name'], '许乐')
 
-        self.expect(self.resident,'login',401,{'username':'worker','password':'invalid'})
-        self.assertEqual(self.expect(self.resident,'session',200)['username'],'resident-new')
-        fields = {'current_password':'invalid','new_password':' New-Password-2027 ',
-                  'confirm_password':' New-Password-2027 '}
-        self.expect(self.resident,'profile/password',400,fields)
-        self.expect(self.resident,'profile/password',400,{
-            **fields,'current_password':'Demo2027!','confirm_password':'mismatch'
+    # 2. 4-Role Registration (Elder vs Family) & Consent Lifecycle
+    def test_four_role_registration_and_consent_lifecycle(self):
+        anon = self.client()
+        st, reg_elder = anon.req('/api/register', {
+            'role': 'elder', 'username': 'elder_new', 'name': '王奶奶',
+            'address': '长青社区桂花园 3 栋 201', 'zone': '长青片区',
+            'new_password': 'Password123!', 'confirm_password': 'Password123!',
         })
-        self.expect(self.resident,'profile/password',200,{**fields,'current_password':'Demo2027!'})
-        self.assertIsNone(self.expect(self.resident,'session',200))
-        self.expect(another_session,'profile',401)
-        self.expect(self.resident,'login',401,{'username':'resident-new','password':'Demo2027!'})
-        self.expect(self.resident,'login',200,{'username':'resident-new','password':fields['new_password']})
-        self.assertEqual(self.expect(self.resident,'profile',200),updated)
-        self.expect(self.resident,'login',200,{'username':'worker','password':'Demo2027!'})
-        self.assertEqual(self.expect(self.resident,'profile',200)['role'],'worker')
-        self.expect(self.resident,'profile/password',400,fields)
+        self.assertEqual(st, 201)
+        self.assertEqual(reg_elder['role'], 'elder')
+        self.assertTrue(reg_elder['recovery_code'])
 
-    def test_authorization_and_logout(self):
-        oid = self.create()
-        other = self.login('resident2')
-        self.expect(Client(self.url),'orders',401)
-        self.expect(other,f'orders/{oid}',404)
-        self.expect(self.worker,f'orders/{oid}',404)
-        self.expect(self.resident,f'orders/{oid}/approve',403,{})
-        self.expect(other,'orders',403,{'elder_id':1,'service_id':1,'slot':self.slot})
-        self.expect(self.resident,'logout',200,{})
-        self.expect(self.resident,'orders',401)
-
-    def test_reject_cancel_and_illegal_transition(self):
-        oid = self.create()
-        self.expect(self.resident,f'orders/{oid}/confirm',409,{})
-        self.expect(self.admin,f'orders/{oid}/reject',400,{})
-        self.step(self.admin,oid,'reject','rejected',{'note':'该时段人手不足'})
-        oid = self.create()
-        self.step(self.admin,oid,'approve','approved')
-        self.step(self.resident,oid,'cancel','cancelled')
-        self.expect(self.admin,f'orders/{oid}/assign',409,{'worker_id':3})
-
-    def test_duplicate_and_reassignment(self):
-        first = self.create()
-        self.expect(self.resident,'orders',409,{'elder_id':1,'service_id':1,'slot':self.slot})
-        second = self.create(elder=3)
-        self.step(self.admin,first,'approve','approved')
-        self.step(self.admin,second,'approve','approved')
-        self.step(self.admin,first,'assign','assigned',{'worker_id':3})
-        self.expect(self.admin,f'orders/{second}/assign',409,{'worker_id':3})
-        self.step(self.worker,first,'decline',None,{'note':'临时请假'})
-        self.expect(self.worker,f'orders/{first}',404)
-        self.step(self.admin,first,'assign','assigned',{'worker_id':3})
-        self.step(self.admin,first,'reassign','assigned',{'worker_id':4,'note':'调整排班'})
-        self.step(self.admin,second,'assign','assigned',{'worker_id':3})
-        worker2 = self.login('worker2')
-        self.step(worker2,first,'accept','accepted')
-        self.step(worker2,first,'visit','submitted',{'outcome':'failed','note':'到达后无人应答'})
-        result = self.step(self.resident,first,'confirm','closed')
-        self.assertEqual(result['outcome'],'failed')
-        self.assertFalse(result['can_review'])
-        self.expect(self.resident,f'orders/{first}/review',409,{'rating':3})
-
-    def test_concurrent_dispatch(self):
-        first, second = self.create(), self.create(elder=3)
-        for oid in (first, second):
-            self.step(self.admin,oid,'approve','approved')
-        other_admin_session = self.login('admin')
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            work = [(self.admin,first),(other_admin_session,second)]
-            futures=[pool.submit(c.request,f'orders/{oid}/assign',{'worker_id':3}) for c,oid in work]
-            self.assertEqual(sorted(f.result()[0] for f in futures),[200,409])
-        states = [self.expect(self.admin,f'orders/{oid}',200)['status'] for oid in (first,second)]
-        self.assertEqual(sorted(states),['approved','assigned'])
-
-    def test_combined_order_filters_and_role_scope(self):
-        order = self.expect(self.admin,'orders/4',200)
-        day = order['slot'][:10]
-        fields = {'start_date':day,'end_date':day,'service_id':3,'worker_id':3,'status':'closed'}
-        query = 'orders?' + urlencode(fields)
-        response = self.expect(self.admin,query,200)
-        self.assertEqual([r['id'] for r in response['orders']],[4])
-        self.assertEqual(response['counts'],{'closed':1})
-        self.assertEqual(self.expect(self.resident,query,200)['total'],1)
-        self.assertEqual(self.expect(self.login('resident2'),query,200)['total'],0)
-        unassigned = self.expect(self.admin,'orders?worker_id=unassigned&service_id=1',200)
-        self.assertEqual({row['id'] for row in unassigned['orders']},{1,5})
-        self.expect(self.admin,'orders?start_date=2026-02-31',400)
-        self.expect(self.admin,'orders?start_date=2026-12-25&end_date=2026-12-24',400)
-        self.expect(self.admin,'orders?worker_id=-1',400)
-
-    def test_review_and_admin_followup(self):
-        other = self.login('resident2')
-        self.assertTrue(self.expect(self.resident,'orders/4',200)['can_review'])
-        self.expect(self.resident,'orders/1/review',409,{'rating':2})
-        self.expect(other,'orders/4/review',404,{'rating':2})
-        self.expect(self.worker,'orders/4/review',403,{'rating':2})
-        self.expect(self.resident,'orders/4/review',400,{'rating':6})
-        reviewed = self.expect(self.resident,'orders/4/review',201,{'rating':2,'comment':'希望告知到达时间'})
-        self.assertEqual(reviewed['review']['rating'],2)
-        self.assertFalse(reviewed['can_review'])
-        self.expect(self.resident,'orders/4/review',409,{'rating':4})
-        self.expect(self.resident,'feedback',403)
-        self.expect(self.worker,'feedback/4',403,{'status':'resolved'})
-        self.assertNotIn('review',self.expect(self.worker,'orders/4',200))
-        dashboard = self.expect(self.admin,'feedback?rating=low&worker_id=3&service_id=3',200)
-        self.assertEqual((dashboard['total'],dashboard['average'],dashboard['low_count'],dashboard['open_count']),
-                         (1,2.0,1,1))
-        self.assertEqual(dashboard['reviews'][0]['comment'],'希望告知到达时间')
-        self.expect(self.admin,'feedback/4',200,{'status':'resolved','note':'已回访，明确到达时间'})
-        self.assertEqual(self.expect(self.admin,'feedback?followup=pending',200)['total'],0)
-        done = self.expect(self.admin,'feedback?followup=resolved',200)
-        self.assertEqual(done['reviews'][0]['followup_note'],'已回访，明确到达时间')
-        self.assertNotIn('followup_note',self.expect(self.resident,'orders/4',200)['review'])
-        self.expect(self.admin,'feedback/4',400,{'status':'unknown'})
-        self.expect(self.admin,'feedback/42',404,{'status':'pending'})
-
-    def test_upgrade_preserves_existing_database(self):
-        legacy = Path(self.temp.name)/'existing.sqlite3'
-        directory = Path(__file__).resolve().parent
-        with closing(sqlite3.connect(legacy)) as db:
-            schema = (directory/'schema.sql').read_text(encoding='utf-8')
-            for column in ('custom_service_name','custom_service_detail'):
-                schema = schema.replace(f"    {column} TEXT NOT NULL DEFAULT '',\n",'')
-            db.executescript(schema)
-            db.executescript((directory/'seed.sql').read_text(encoding='utf-8'))
-            db.execute("UPDATE orders SET note='用户原有记录' WHERE id=4")
-            db.commit()
-        initialize(legacy)
-        with closing(sqlite3.connect(legacy)) as db:
-            self.assertEqual(db.execute('SELECT note FROM orders WHERE id=4').fetchone()[0],'用户原有记录')
-            self.assertEqual(db.execute('SELECT custom_service_name FROM orders WHERE id=4').fetchone()[0],'')
-            self.assertEqual(db.execute('SELECT count(*) FROM account_recovery').fetchone()[0],0)
-            self.assertEqual(db.execute('SELECT count(*) FROM order_chat_messages').fetchone()[0],0)
-            db.execute("INSERT INTO service_feedback(order_id,rating) VALUES (4,5)")
-            db.commit()
-        initialize(legacy)
-        with closing(sqlite3.connect(legacy)) as db:
-            self.assertEqual(db.execute('SELECT rating FROM service_feedback').fetchone()[0],5)
-            self.assertEqual(db.execute("SELECT count(*) FROM services WHERE name='其它'").fetchone()[0],1)
-
-    def test_registered_resident_and_single_use_password_recovery(self):
-        client = Client(self.url)
-        signup = {'name':'注册演示','username':'new-resident','new_password':'FirstPass123!',
-                  'confirm_password':'FirstPass123!','role':'admin'}
-        self.expect(client,'register',400,{**signup,'confirm_password':'wrong'})
-        created = self.expect(client,'register',201,signup)
-        self.expect(client,'register',409,signup)
-        self.expect(client,'profile',401)
-        credentials = {'username':signup['username'],'password':signup['new_password']}
-        signed_in = self.expect(client,'login',200,credentials)
-        self.assertEqual(signed_in['role'],'resident')
-        self.assertEqual(self.expect(client,'profile/elders',200),[])
-
-        recovery_code = created['recovery_code']
-        with closing(sqlite3.connect(self.db)) as db:
-            stored = db.execute('SELECT code_digest FROM account_recovery WHERE user_id=?',(signed_in['id'],)).fetchone()[0]
-            self.assertIsInstance(stored,bytes)
-            self.assertNotIn(recovery_code.encode(),stored)
-        reset_client = Client(self.url)
-        reset = {'username':signup['username'],'new_password':'SecondPass123!',
-                 'confirm_password':'SecondPass123!','recovery_code':recovery_code}
-        bad = self.expect(reset_client,'password/reset',400,{**reset,'recovery_code':'0'*32})
-        self.assertEqual(self.expect(reset_client,'password/reset',400,{**reset,'username':'missing-account'}),bad)
-        updated = self.expect(reset_client,'password/reset',200,reset)
-        self.assertNotEqual(updated['recovery_code'],recovery_code)
-        self.expect(client,'profile',401)
-        self.expect(reset_client,'password/reset',400,reset)
-        self.expect(reset_client,'login',401,credentials)
-        self.expect(reset_client,'login',200,{**credentials,'password':reset['new_password']})
-
-    def test_existing_account_can_generate_recovery_code(self):
-        self.expect(Client(self.url),'profile/recovery',401,{'current_password':'Demo2027!'})
-        self.expect(self.worker,'profile/recovery',400,{'current_password':'wrong'})
-        first = self.expect(self.worker,'profile/recovery',200,{'current_password':'Demo2027!'})
-        second = self.expect(self.worker,'profile/recovery',200,{'current_password':'Demo2027!'})
-        client = Client(self.url)
-        values = {'username':'worker','new_password':'Different123!','confirm_password':'Different123!'}
-        self.expect(client,'password/reset',400,{**values,**first})
-        self.expect(client,'password/reset',200,{**values,**second})
-        self.expect(self.worker,'profile',401)
-        self.assertEqual(self.expect(client,'login',200,{'username':'worker','password':'Different123!'})['role'],'worker')
-
-    def test_custom_service_is_scoped_and_displays_order_name(self):
-        services = {s['name']:s for s in self.expect(self.resident,'catalog',200)['services']}
-        self.assertFalse(services['上门阅读陪伴']['custom'])
-        self.assertFalse(services['日常用品收纳']['custom'])
-        other = services['其它']
-        self.assertTrue(other['custom'])
-        fields = {'elder_id':1,'service_id':other['id'],'slot':self.slot}
-        self.expect(self.resident,'orders',400,fields)
-        for note in ('',' \t '):
-            error = self.expect(self.resident,'orders',400,{
-                **fields,'custom_service_name':'整理家庭相册','note':note
-            })
-            self.assertIn('请填写备注',error['error'])
-        custom = self.expect(self.resident,'orders',201,{
-            **fields,'custom_service_name':'整理家庭相册','custom_service_detail':'按年份归整相册','note':'请提前联系'
+        st, reg_fam = anon.req('/api/register', {
+            'role': 'family', 'username': 'fam_new', 'name': '王小军',
+            'new_password': 'Password123!', 'confirm_password': 'Password123!',
         })
-        oid = custom['id']
-        self.assertEqual((custom['service_name'],custom['custom_service_detail']),('整理家庭相册','按年份归整相册'))
-        indexed = self.expect(self.admin,'orders?'+urlencode({'keyword':'家庭相册','service_id':other['id']}),200)
-        self.assertEqual([(order['id'],order['service_name']) for order in indexed['orders']],[(oid,'整理家庭相册')])
-        inbox = self.expect(self.admin,f'support/orders?order_id={oid}',200)
-        self.assertEqual(inbox['threads'][0]['service_name'],'整理家庭相册')
-        self.expect(self.login('resident2'),f'orders/{oid}',404)
-        self.step(self.admin,oid,'approve','approved')
-        self.assertEqual(self.step(self.admin,oid,'assign','assigned',{'worker_id':3})['service_name'],'整理家庭相册')
-        self.assertEqual(self.expect(self.worker,f'orders/{oid}',200)['custom_service_detail'],'按年份归整相册')
+        self.assertEqual(st, 201)
+        self.assertEqual(reg_fam['role'], 'family')
 
-    def chat(self, client, order_id, thread='', status=200, data=None, query=''):
-        path = f'orders/{order_id}/chat'+('/'+thread if thread else '')+query
-        return self.expect(client,path,status,data)
+        fam = Client(self.base)
+        self.assertEqual(fam.login('fam_new', 'Password123!')[0], 200)
+        elder = Client(self.base)
+        self.assertEqual(elder.login('elder_new', 'Password123!')[0], 200)
+        _, e_session = elder.req('/api/session')
+        elder_id = e_session['elder_id']
+        self.assertIsNotNone(elder_id)
 
-    def message(self, client, order_id, thread, body, status=201, request_id=None):
-        return self.chat(client,order_id,thread,status,{'body':body,'request_id':request_id or uuid4().hex})
+        # Family links to registered elder -> pending_elder (blocked from booking until elder approves!)
+        st, linked = fam.req('/api/profile/elders/link', {'elder_username': 'elder_new', 'relationship': '儿子'})
+        self.assertEqual(st, 201)
+        self.assertEqual(linked['consent_status'], 'pending_elder')
 
-    def test_order_chat_roles_and_unread(self):
-        oid = self.create()
-        other = self.login('resident2')
-        self.assertEqual([c['key'] for c in self.chat(self.resident,oid)['channels']],['community'])
-        self.chat(other,oid,'community',404)
-        self.chat(Client(self.url),oid,status=401)
-        request_id = uuid4().hex
-        first = self.message(self.resident,oid,'community','可以提前半小时联系吗？',request_id=request_id)
-        retry = self.message(self.resident,oid,'community','可以提前半小时联系吗？',request_id=request_id)
-        self.assertEqual(first['id'],retry['id'])
-        queue = self.expect(self.admin,'orders',200)['orders']
-        self.assertEqual(next(o for o in queue if o['id']==oid)['unread_messages'],1)
-        inbox = self.chat(self.admin,oid,'community')['messages']
-        self.assertEqual([m['body'] for m in inbox],['可以提前半小时联系吗？'])
-        self.assertFalse(inbox[0]['mine'])
-        self.chat(self.admin,oid,'community/read',data={'last_id':first['id']})
-        self.assertEqual(self.chat(self.admin,oid)['channels'][0]['unread'],0)
+        st, blocked = fam.req('/api/orders', {'elder_id': elder_id, 'service_id': 1, 'slot': future_slot(6, 10)})
+        self.assertEqual(st, 403)
 
-        self.step(self.admin,oid,'approve','approved')
-        self.step(self.admin,oid,'assign','assigned',{'worker_id':3})
-        self.message(self.admin,oid,'dispatch-3','上门前请核对预约')
-        self.chat(self.worker,oid,'community',404)
-        self.chat(self.resident,oid,'dispatch-3',404)
-        self.chat(self.resident,oid,'visit-3',404)
-        self.assertEqual(self.chat(self.worker,oid,'dispatch-3')['messages'][0]['body'],'上门前请核对预约')
-        self.message(self.worker,oid,'dispatch-3','收到安排')
-        self.step(self.worker,oid,'accept','accepted')
-        last=self.message(self.worker,oid,'visit-3','我会提前联系')
-        self.assertEqual(self.chat(self.resident,oid,'visit-3',query='?after=0')['messages'][0]['id'],last['id'])
-        self.chat(self.admin,oid,'visit-3',404)
-        self.chat(self.resident,oid,'community/read',400,{'last_id':last['id']})
-        self.chat(self.resident,oid,'visit-3/read',data={'last_id':last['id']})
-        self.assertEqual(self.chat(self.resident,oid)['channels'][-1]['unread'],0)
-        self.message(self.resident,oid,'visit-3',' ',400)
-        self.message(self.resident,oid,'visit-3','x'*1001,400)
+        # Elder sees pending consent & approves with can_book=True, can_view_health=False
+        st, cdata = elder.req('/api/elder/consents')
+        self.assertEqual(st, 200)
+        self.assertEqual(len(cdata['consents']), 1)
+        fam_uid = cdata['consents'][0]['user_id']
+        st, _ = elder.req(f'/api/elder/consents/{fam_uid}', {
+            'consent_status': 'active', 'can_book': True, 'can_view_health': False
+        })
+        self.assertEqual(st, 200)
 
-    def test_order_chat_reassignment_isolates_threads(self):
-        oid = self.create()
-        self.step(self.admin,oid,'approve','approved')
-        self.step(self.admin,oid,'assign','assigned',{'worker_id':3})
-        self.message(self.admin,oid,'dispatch-3','旧安排')
-        self.step(self.worker,oid,'decline',None,{'note':'临时请假'})
-        self.chat(self.worker,oid,'dispatch-3',404)
-        self.step(self.admin,oid,'assign','assigned',{'worker_id':4})
-        self.chat(self.admin,oid,'dispatch-3',404)
-        self.message(self.admin,oid,'dispatch-3','未发送的旧草稿',404)
-        worker2=self.login('worker2')
-        self.chat(worker2,oid,'dispatch-3',404)
-        self.assertEqual(self.chat(worker2,oid,'dispatch-4')['messages'],[])
-        self.message(self.admin,oid,'dispatch-4','新安排')
-        self.assertEqual(self.chat(worker2,oid,'dispatch-4')['messages'][0]['body'],'新安排')
-        self.chat(self.resident,oid,'visit-4',404)
-        self.step(worker2,oid,'accept','accepted')
-        self.message(self.resident,oid,'visit-4','好的')
-        self.chat(self.worker,oid,'visit-4',404)
+        # Now family can book, but health details are redacted!
+        st, detail = fam.req(f'/api/profile/elders/{elder_id}')
+        self.assertEqual(st, 200)
+        self.assertIn('未开放', detail['health_status'])
+        st, order = fam.req('/api/orders', {'elder_id': elder_id, 'service_id': 1, 'slot': future_slot(6, 10)})
+        self.assertEqual(st, 201)
 
-    def test_visit_image_is_scoped_and_retry_safe(self):
-        encoded = (
-            '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nIC'
-            'IsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIy'
-            'MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAADAAQDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAA'
-            'AAAAAAAAL/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAb/xAAUEQEAAAAAAAAA'
-            'AAAAAAAAAAAA/9oADAMBAAIRAxEAPwCQAke//9k='
-        )
-        oid = self.create()
-        self.step(self.admin,oid,'approve','approved')
-        self.step(self.admin,oid,'assign','assigned',{'worker_id':3})
-        self.step(self.worker,oid,'accept','accepted')
-        payload = {'body':'','request_id':uuid4().hex,'image':encoded}
-        self.chat(self.resident,oid,'visit-3',400,{**payload,'image':'invalid'})
-        first = self.chat(self.resident,oid,'visit-3',201,payload)
-        self.assertEqual(first,self.chat(self.resident,oid,'visit-3',201,payload))
-        self.assertEqual(first['body'],'')
-        self.assertEqual(first['image'],{'width':4,'height':3})
-        self.assertEqual(len(self.chat(self.worker,oid,'visit-3')['messages']),1)
-        path = f'orders/{oid}/chat/visit-3/image/{first["id"]}'
-        self.assertEqual(self.worker.request(path),(200,base64.b64decode(encoded)))
-        self.assertEqual(self.admin.request(path)[0],404)
-        self.assertEqual(self.login('resident2').request(path)[0],404)
-        self.assertEqual(self.worker.request(f'orders/4/chat/visit-3/image/{first["id"]}')[0],404)
-        self.assertEqual(self.expect(self.resident,'inbox',200)['threads'][0]['preview'],'[图片]')
+        # Elder sees the family-booked order automatically!
+        st, elder_order = elder.req(f"/api/orders/{order['id']}")
+        self.assertEqual(st, 200)
+        self.assertEqual(elder_order['requester_role'], 'family')
 
-    def test_order_chat_history_pages(self):
-        oid=self.create()
-        recorded=[self.message(self.resident,oid,'community',str(n))['id'] for n in range(42)]
-        latest=self.chat(self.admin,oid,'community')
-        self.assertTrue(latest['more'])
-        self.assertEqual([m['id'] for m in latest['messages']],recorded[2:])
-        oldest=self.chat(self.admin,oid,'community',query='?before='+str(recorded[2]))
-        self.assertEqual([m['id'] for m in oldest['messages']],recorded[:2])
-        self.assertFalse(oldest['more'])
-        self.chat(self.admin,oid,'community',400,query='?before=42&after=1')
+        # Elder revokes consent -> family immediately blocked from booking again
+        st, _ = elder.req(f'/api/elder/consents/{fam_uid}', {'consent_status': 'revoked'})
+        self.assertEqual(st, 200)
+        st, blocked2 = fam.req('/api/orders', {'elder_id': elder_id, 'service_id': 1, 'slot': future_slot(7, 10)})
+        self.assertEqual(st, 403)
 
-    def test_workspace_and_history_keep_role_scope(self):
-        own = self.create()
-        dashboard = self.expect(self.resident,'workspace',200)
-        self.assertIn(own,[row['id'] for row in dashboard['queue']])
-        self.assertNotIn(5,[row['id'] for row in dashboard['queue']])
-        active = self.expect(self.resident,'orders?bucket=active',200)
-        self.assertEqual({row['id'] for row in active['orders']},{own,1,2,3})
-        history = self.expect(self.resident,'orders?bucket=history&keyword=yl-0004&outcome=completed',200)
-        self.assertEqual([row['id'] for row in history['orders']],[4])
-        self.assertEqual(self.expect(self.login('resident2'),'orders?bucket=history&keyword=YL-0004',200)['total'],0)
-        self.expect(self.resident,'orders?bucket=unknown',400)
-        self.expect(self.resident,'schedule',403)
-        seed = self.expect(self.admin,'orders/3',200)
-        day = seed['slot'][:10]
-        schedule = self.expect(self.worker,'schedule?day='+day,200)
-        self.assertEqual([row['id'] for row in schedule['orders']],[3])
-        filtered = self.expect(self.admin,'schedule?day='+day+'&worker_id=4',200)
-        self.assertNotIn(3,[row['id'] for row in filtered['orders']])
+    # 3. Evidence-backed unregistered elder workflow
+    def test_unregistered_elder_pending_verify_and_admin_verify(self):
+        fam = self.client('family')
+        admin = self.client('admin')
+        worker = self.client('worker')
+        fields = {
+            'full_name': '测试老人甲', 'name': '李叔叔', 'relationship': '邻居',
+            'address': '虚构地址2栋101', 'zone': '长青片区',
+            'access_info': '1楼平层无台阶', 'safety_risks': '有猫',
+        }
+        self.assertEqual(fam.req('/api/profile/elders', fields)[0],400)
+        self.assertEqual(fam.req('/api/profile/elders',{**fields,'consent_evidence':{'kind':'signature','mime':'image/png','data':'AAAA'}})[0],400)
+        st, added = fam.req('/api/profile/elders', {**fields,'consent_evidence':fixture_signature()})
+        self.assertEqual(st,201)
+        eid = added['id']
+        st, elders = fam.req('/api/profile/elders')
+        rec = next(e for e in elders if e['id']==eid)
+        self.assertEqual((rec['consent_status'],rec['can_book'],rec['can_view_health'],rec['evidence_kind']),('pending_verify',0,0,'signature'))
+        self.assertNotIn(eid,[e['id'] for e in fam.req('/api/catalog')[1]['elders']])
+        order = {'elder_id':eid,'service_id':3,'slot':future_slot(8,11)}
+        self.assertEqual(fam.req('/api/orders',order)[0],403)
+        # Community may independently arrange help, but an unverified family must not see its order.
+        st, proxy = admin.req('/api/orders',{'elder_id':eid,'service_id':4,'slot':future_slot(9,10),'source_channel':'phone'})
+        self.assertEqual(st,201)
+        self.assertEqual(fam.req('/api/orders/'+str(proxy['id']))[0],404)
 
-    def test_reschedule_respects_state_and_rolls_back_conflict(self):
-        first = self.create()
-        another_day = (datetime.fromisoformat(self.slot)+timedelta(days=1)).strftime('%Y-%m-%dT%H:%M')
-        moved = self.step(self.resident,first,'reschedule','pending',{'slot':another_day,'note':'调整到次日'})
-        self.assertEqual(moved['slot'],another_day)
-        self.assertEqual(moved['events'][0]['action'],'reschedule')
-        self.step(self.admin,first,'approve','approved')
-        self.step(self.admin,first,'assign','assigned',{'worker_id':3})
-        self.expect(self.resident,f'orders/{first}/reschedule',409,{'slot':self.slot,'note':'修改'})
-        self.expect(self.worker,f'orders/{first}/reschedule',403,{'slot':self.slot,'note':'修改'})
-        second = self.create(elder=3)
-        self.step(self.admin,second,'approve','approved')
-        self.step(self.admin,second,'assign','assigned',{'worker_id':3})
-        self.expect(self.admin,f'orders/{first}/reschedule',409,{'slot':self.slot,'note':'发生冲突'})
-        self.assertEqual(self.expect(self.admin,f'orders/{first}',200)['slot'],another_day)
-        self.step(self.worker,first,'accept','accepted')
-        self.expect(self.admin,f'orders/{first}/reschedule',409,{'slot':self.slot,'note':'已接单'})
+        self.assertEqual(fam.req(f'/api/profile/elders/{eid}',fields)[0],403)
+        path = f'/api/admin/consents/evidence?family_user_id=5&elder_id={eid}'
+        for c in (fam,worker,self.client()):
+            self.assertIn(c.req(path)[0],(401,403))
+        st, evidence = admin.req(path)
+        self.assertEqual(st,200)
+        self.assertEqual(evidence['data'],fixture_signature()['data'])
+        pending = next(v for v in admin.req('/api/admin/elders')[1]['pending_verifications'] if v['elder_id']==eid)
+        self.assertEqual(pending['evidence_kind'],'signature')
+        verify = {'family_user_id':5,'elder_id':eid}
+        self.assertEqual(admin.req('/api/admin/consents/verify',verify)[0],400)
+        self.assertEqual(admin.req('/api/admin/consents/verify',{**verify,'reviewed':True})[0],409)
+        prof = fam.req('/api/profile')[1]
+        self.assertEqual(fam.req('/api/profile',{**prof,'identity_number':'1234'})[0],400)
+        st, info = fam.req('/api/profile',{**prof,**fixture_identity(),'identity_status':'verified'})
+        self.assertEqual((st,info['identity_status']),(200,'pending'))
+        self.assertEqual(worker.req('/api/admin/identity')[0],403)
+        self.assertEqual(fam.req('/api/admin/identity')[0],403)
+        self.assertEqual(len(admin.req('/api/admin/identity')[1]['items']),1)
+        self.assertEqual(admin.req('/api/admin/identity/verify',{'user_id':5,'approved':True})[0],200)
+        self.assertEqual(fam.req('/api/profile')[1]['identity_status'],'verified')
+        st, verified = admin.req('/api/admin/consents/verify',{**verify,'reviewed':True})
+        self.assertEqual((st,verified['consent_status']),(200,'active'))
+        self.assertEqual(fam.req('/api/orders',order)[0],201)
+        self.assertEqual(fam.req('/api/profile',{**prof,**fixture_identity(),'residence':'虚构新地址'})[1]['identity_status'],'pending')
 
-    def test_conversation_center_search_unread_and_roles(self):
-        oid = self.create()
-        inbox = f'inbox?order_id={oid}'
-        support = f'support/orders?order_id={oid}'
-        other = self.login('resident2')
-        self.assertEqual(self.expect(self.resident,inbox,200)['total'],0)
-        self.assertEqual([row['thread_key'] for row in self.expect(self.resident,support,200)['threads']],['community'])
-        self.assertEqual(self.expect(other,support,200)['total'],0)
-        first = self.message(self.resident,oid,'community','跟进请求')
-        items = self.expect(self.admin,support+'&unread=1',200)
-        self.assertEqual(items['threads'][0]['preview'],'跟进请求')
-        self.chat(self.admin,oid,'community/read',data={'last_id':first['id']})
-        self.assertEqual(self.expect(self.admin,support+'&unread=1',200)['total'],0)
-        self.step(self.admin,oid,'approve','approved')
-        self.step(self.admin,oid,'assign','assigned',{'worker_id':3})
-        self.assertEqual(self.expect(self.worker,inbox,200)['total'],0)
-        self.assertEqual([row['thread_key'] for row in self.expect(self.worker,support,200)['threads']],['dispatch-3'])
-        self.step(self.worker,oid,'accept','accepted')
-        for client in (self.resident,self.worker):
-            self.assertEqual([row['thread_key'] for row in self.expect(client,inbox,200)['threads']],['visit-3'])
-        self.assertEqual(self.expect(other,inbox,200)['total'],0)
-        self.assertEqual(self.expect(self.admin,inbox,200)['total'],0)
-        self.assertEqual({row['thread_key'] for row in self.expect(self.admin,support,200)['threads']},
-                         {'dispatch-3','community'})
+    # 4. Minimum-Necessary Safety Card Privacy Boundary & Handover Inheritance (P0 #2 + P1 #7)
+    def test_safety_card_privacy_and_handover_inheritance(self):
+        worker = self.client('worker')
+        # Order #6 is accepted by worker #3 (周敏) for elder #1 (陈阿姨)
+        st, order = worker.req('/api/orders/6')
+        self.assertEqual(st, 200)
+        # Worker sees safety brief & tools & address, NOT private notes or ID card
+        self.assertTrue(order['address'])
+        self.assertEqual(order['note'], '')
+        self.assertTrue(order['required_tools'])
+        self.assertIsNotNone(order['visit_brief'])
+        self.assertIn('电梯', order['visit_brief']['access_info'])
+        self.assertNotIn('identity_number', order['visit_brief'])
 
-    def test_general_support_can_start_without_order(self):
-        route = 'support/1/chat/general'
-        other = self.login('resident2')
-        self.expect(other,route,404)
-        self.expect(self.worker,route,404)
-        self.assertEqual(self.expect(self.resident,'support/1/chat',200)['channels'][0]['key'],'general')
-        self.assertEqual(self.expect(self.admin,'support/accounts',200),[])
-        payload = {'body':'想了解上门事务咨询', 'request_id':uuid4().hex}
-        first = self.expect(self.resident,route,201,payload)
-        self.assertEqual(self.expect(self.resident,route,201,payload)['id'],first['id'])
-        self.assertEqual(self.expect(self.admin,'support/accounts',200)[0]['unread'],1)
-        self.expect(self.admin,route+'/read',200,{'last_id':first['id']})
-        self.assertEqual(self.expect(self.admin,'support/accounts',200)[0]['unread'],0)
-        self.expect(self.admin,route,201,{'body':'您好，可以在预约服务里选上门事务咨询。','request_id':uuid4().hex})
-        messages = self.expect(self.resident,route,200)['messages']
-        self.assertEqual([row['mine'] for row in messages],[True,False])
-        self.assertEqual(len(messages),2)
+        # Worker starts & completes with updated handover note
+        self.assertEqual(worker.req('/api/orders/6/start', {})[0], 200)
+        st, visited = worker.req('/api/orders/6/visit', {
+            'outcome': 'completed',
+            'note': '朗读了晚报并陪伴聊天。',
+            'handover_note': '新交接：老人偏好大声朗读本地新闻版面。',
+            'deliverables': [{'id': d['id'], 'status': 'done', 'note': '完成'} for d in order['deliverables']],
+        })
+        self.assertEqual(st, 200)
+        # After recording outcome, address & safety brief are hidden from worker!
+        self.assertEqual(visited['address'], '')
+        self.assertIsNone(visited['visit_brief'])
 
-    def test_elder_profiles_are_scoped_to_linked_resident(self):
-        with closing(sqlite3.connect(self.db)) as db:
-            db.execute("INSERT INTO elder_profiles VALUES(1,'陈秀兰','女',72,'000-0000-0001')")
-            db.execute("""
-                INSERT INTO elder_profile_details(elder_id,identity_number,health_status)
-                VALUES(1,'DEMO-0001','可独立步行')
-            """)
-            db.commit()
-        elders = self.expect(self.resident,'profile/elders',200)
-        self.assertEqual({elder['id'] for elder in elders},{1,3})
-        self.assertEqual(elders[0]['full_name'],'陈秀兰')
-        self.assertEqual(elders[0]['relationship'],'家属')
-        self.assertIsNone(elders[1]['age'])
-        self.assertNotIn('identity_number',elders[0])
-        details = self.expect(self.resident,'profile/elders/1',200)
-        self.assertEqual((details['identity_number'],details['health_status']),('DEMO-0001','可独立步行'))
-        self.assertIsNone(self.expect(self.resident,'profile/elders/3',200)['identity_number'])
-        other = self.login('resident2')
-        self.assertEqual([elder['id'] for elder in self.expect(other,'profile/elders',200)],[2])
-        self.expect(other,'profile/elders/1',404)
-        for account in (self.admin,self.worker):
-            self.expect(account,'profile/elders',403)
-            self.expect(account,'profile/elders/1',403)
+        # Confirm by elder -> order closed, visit code cleared
+        elder = self.client('elder')
+        st, closed = elder.req('/api/orders/6/confirm', {})
+        self.assertEqual(st, 200)
+        self.assertEqual(closed['confirmed_by_role'], 'elder')
+        self.assertEqual(closed['visit_code'], '')
 
-    def test_create_and_edit_authorized_elder(self):
-        fields = {'full_name':'李明','relationship':'父亲','address':'长青社区演示地址',
-                  'gender':'男','age':71,'phone':'000-0000-0011','identity_number':'DEMO-0011',
-                  'health_status':'独立行动','notes':'测试档案'}
-        self.expect(self.resident,'profile/elders',400,{**fields,'address':''})
-        self.expect(self.worker,'profile/elders',403,fields)
-        oid = self.expect(self.resident,'profile/elders',201,fields)['id']
-        path = f'profile/elders/{oid}'
-        self.assertNotIn(oid,{elder['id'] for elder in self.expect(self.login('resident2'),'profile/elders',200)})
-        self.expect(self.login('resident2'),path,404,{**fields,'address':'另一社区'})
-        self.expect(self.resident,path,400,{**fields,'age':151})
-        self.expect(self.resident,path,200,{**fields,'name':'李叔叔','relationship':'爷爷','age':72,'notes':''})
-        profile = next(elder for elder in self.expect(self.resident,'profile/elders',200) if elder['id']==oid)
-        self.assertEqual((profile['full_name'],profile['name'],profile['relationship'],profile['age']),
-                         ('李明','李叔叔','爷爷',72))
-        details = self.expect(self.resident,path,200)
-        self.assertEqual((details['identity_number'],details['health_status'],details['notes']),
-                         ('DEMO-0011','独立行动',''))
-        self.create(elder=oid)
+        # Next worker assigned to elder #1 inherits the updated handover_note!
+        admin = self.client('admin')
+        self.assertEqual(admin.req('/api/orders/1/approve', {})[0], 200)
+        self.assertEqual(admin.req('/api/orders/1/assign', {'worker_id': 4})[0], 200)
+        worker2 = self.client('worker2')
+        st, w2_order = worker2.req('/api/orders/1')
+        self.assertEqual(st, 200)
+        self.assertIn('大声朗读本地新闻', w2_order['visit_brief']['handover_note'])
 
-    def test_removing_elder_keeps_other_links_and_existing_orders(self):
-        profile = 'profile/elders/1'
-        remove = profile+'/remove'
-        other = self.login('resident2')
-        self.expect(self.resident,remove,405)
-        self.expect(self.worker,remove,403,{})
-        self.expect(other,remove,404,{})
-        with closing(sqlite3.connect(self.db)) as db:
-            db.execute("INSERT INTO elder_access VALUES(5,1,'家属')")
-            db.execute("INSERT INTO elder_profiles(elder_id,full_name) VALUES(1,'陈秀兰')")
-            db.commit()
-        self.expect(self.resident,remove,200,{})
-        self.expect(self.resident,remove,404,{})
-        self.expect(self.resident,profile,404)
-        self.expect(self.resident,profile,404,{'full_name':'禁止修改'})
-        self.assertNotIn(1,{item['id'] for item in self.expect(self.resident,'profile/elders',200)})
-        self.assertIn(1,{item['id'] for item in self.expect(other,'profile/elders',200)})
-        self.expect(other,profile,200)
-        self.assertEqual(self.expect(self.resident,'orders/1',200)['status'],'pending')
-        self.assertEqual(self.expect(self.resident,'orders/4',200)['status'],'closed')
-        self.expect(self.resident,'orders',403,{'elder_id':1,'service_id':1,'slot':self.slot})
-        matched = self.expect(self.resident,'orders?'+urlencode({'keyword':'陈秀兰'}),200)
-        self.assertEqual({row['id'] for row in matched['orders']},{1,3,4})
-        self.assertTrue(all(row['elder_full_name']=='陈秀兰' for row in matched['orders']))
-        own_orders = self.expect(self.resident,'orders',200)['orders']
-        self.assertIsNone(next(row for row in own_orders if row['id']==2)['elder_full_name'])
-        self.assertEqual(self.expect(other,'orders?'+urlencode({'keyword':'陈秀兰'}),200)['total'],0)
-        worker_order = next(row for row in self.expect(self.worker,'orders',200)['orders'] if row['id']==4)
-        self.assertNotIn('elder_full_name',worker_order)
+    # 5. Elder Same-Day Decline (E12)
+    def test_elder_can_decline_accepted_visit_directly(self):
+        elder = self.client('elder')
+        worker = self.client('worker')
+        # Order #6 is accepted by worker #3
+        st, res = elder.req('/api/orders/6/elder_decline', {'note': '今天头晕想休息，请改天再来'})
+        self.assertEqual(st, 200)
+        self.assertEqual(res['status'], 'approved')
+        self.assertIsNone(res['worker_id'])
+        self.assertEqual(res['visit_code'], '')
+        # Worker immediately loses access to order #6
+        self.assertEqual(worker.req('/api/orders/6')[0], 404)
 
-    def test_support_images_follow_conversation_permissions(self):
-        source = (Path(__file__).parent/'demo_media'/'lamp.jpg').read_bytes()
-        image = base64.b64encode(source).decode('ascii')
-        payload = {'body':'灯具照片 😊', 'request_id':uuid4().hex, 'image':image}
-        general = 'support/1/chat/general'
-        sent = self.expect(self.resident,general,201,payload)
-        self.assertEqual(sent,self.expect(self.resident,general,201,payload))
-        self.assertIn('image',sent)
-        image_path = f'{general}/image/{sent["id"]}'
-        self.assertEqual(self.admin.request(image_path),(200,source))
-        self.assertEqual(self.login('resident2').request(image_path)[0],404)
-        self.assertEqual(self.worker.request(image_path)[0],404)
-        self.assertEqual(self.expect(self.admin,'support/accounts',200)[0]['preview'],'灯具照片 😊')
+    # 6. Partial Delivery, Deliverables Checklist, Reopen & Confidential Complaint Isolation (P0 #5)
+    def test_partial_delivery_reopen_and_confidential_complaints(self):
+        worker = self.client('worker')
+        elder = self.client('elder')
+        admin = self.client('admin')
+        self.assertEqual(worker.req('/api/orders/6/start', {})[0], 200)
+        _, cur = worker.req('/api/orders/6')
+        delivs = [
+            {'id': cur['deliverables'][0]['id'], 'status': 'done', 'note': '已朗读'},
+            {'id': cur['deliverables'][1]['id'], 'status': 'incomplete', 'note': '中途亲友来访未完成'},
+        ]
+        # Partial requires pending_items
+        self.assertEqual(worker.req('/api/orders/6/visit', {'outcome': 'partial', 'note': '部分完成'})[0], 400)
+        st, partial = worker.req('/api/orders/6/visit', {
+            'outcome': 'partial', 'note': '完成了前半部分朗读。',
+            'pending_items': '待补完剩余报刊朗读与偏好登记', 'deliverables': delivs,
+        })
+        self.assertEqual(st, 200)
+        self.assertEqual(partial['outcome'], 'partial')
+        self.assertEqual(elder.req('/api/orders/6/confirm', {})[0], 200)
 
-        oid = self.create()
-        community = f'orders/{oid}/chat/community'
-        sent = self.expect(self.admin,community,201,{**payload,'request_id':uuid4().hex})
-        image_path = f'{community}/image/{sent["id"]}'
-        self.assertEqual(self.resident.request(image_path),(200,source))
-        self.assertEqual(self.worker.request(image_path)[0],404)
+        # Elder reopens a follow-up linked order carrying pending deliverables
+        st, reopened = elder.req('/api/orders/6/reopen', {'slot': future_slot(9, 15), 'note': '请补完未完成事项'})
+        self.assertEqual(st, 201)
+        self.assertEqual(reopened['parent_order_id'], 6)
+        self.assertEqual(reopened['priority'], 'high')
+        self.assertEqual(len(reopened['deliverables']), 1)
 
-    def test_new_services_and_resident_order_page_size(self):
-        services = self.expect(self.resident,'catalog',200)['services']
-        self.assertEqual(len(services),18)
-        consultation = next(item for item in services if item['name']=='上门事务咨询')
-        for offset in range(17):
-            slot = (datetime.now(LOCAL_TIME)+timedelta(days=8+offset)).replace(hour=11, minute=0)
-            self.expect(self.resident,'orders',201,{'elder_id':1, 'service_id':consultation['id'],
-                'slot':slot.strftime('%Y-%m-%dT%H:%M')})
-        for scope in ('', '&bucket=active', '&status=pending'):
-            with self.subTest(scope=scope):
-                query = 'orders?service_id='+str(consultation['id'])+scope
-                first = self.expect(self.resident,query,200)
-                second = self.expect(self.resident,query+'&page=2',200)
-                self.assertEqual((first['page_size'],len(first['orders']),len(second['orders'])),(15,15,2))
-                self.assertEqual(first['total'],17)
-                self.assertTrue({o['id'] for o in first['orders']}.isdisjoint(o['id'] for o in second['orders']))
-                self.assertEqual(self.expect(self.admin,query,200)['page_size'],20)
+        # Confidential complaint: elder submits anonymously -> worker strictly gets 403!
+        st, comp = elder.req('/api/complaints', {
+            'order_id': 6, 'category': '服务质量与遗漏', 'content': '希望完整落实预约事项', 'anonymous': True
+        })
+        self.assertEqual(st, 201)
+        self.assertEqual(worker.req('/api/complaints')[0], 403)
+        self.assertEqual(worker.req('/api/complaints', {'category': '其他服务异议', 'content': 'x'})[0], 403)
+
+        st, admin_list = admin.req('/api/complaints')
+        self.assertEqual(st, 200)
+        self.assertEqual(admin_list['complaints'][0]['reporter_name'], '匿名反映人')
+        cid = comp['id']
+        st, updated = admin.req(f'/api/complaints/{cid}', {
+            'status': 'resolved', 'handler_name': '社区督导张科长', 'deadline_at': '2026-12-26',
+            'resolution_note': '已安排独立回访并优先派单补办。'
+        })
+        self.assertEqual(st, 200)
+        self.assertEqual(updated['status'], 'resolved')
+
+    # 7. Smart Dispatch: Skill Mismatch Guard, Force Override & Cross-Zone Buffer Warning (P1 #7)
+    def test_smart_dispatch_skill_guard_and_cross_zone_warning(self):
+        admin = self.client('admin')
+        # Order #5 is 灯具维修与更换 (required_skill='维修') at +2 days 14:00 in 银杏片区
+        # Worker #3 (周敏) lacks '维修' skill AND has Order #6 at +2 days 15:00 in 长青片区!
+        self.assertEqual(admin.req('/api/orders/5/approve', {})[0], 200)
+        st, detail = admin.req('/api/orders/5')
+        self.assertEqual(st, 200)
+        cands = {c['id']: c for c in detail['dispatch_candidates']}
+        self.assertTrue(cands[4]['skill_match'])
+        self.assertFalse(cands[3]['skill_match'])
+        self.assertTrue(any('跨片区路程缓冲不足' in w for w in cands[3]['warnings']))
+
+        # Assigning skill-mismatched worker without force_override is blocked with 409
+        st, err = admin.req('/api/orders/5/assign', {'worker_id': 3})
+        self.assertEqual(st, 409)
+        self.assertIn('缺少该服务所需技能', err['error'])
+
+        # Assigning matched worker #4 succeeds cleanly
+        st, assigned = admin.req('/api/orders/5/assign', {'worker_id': 4})
+        self.assertEqual(st, 200)
+        self.assertEqual(assigned['worker_id'], 4)
+        self.assertRegex(assigned['visit_code'], r'^[0-9]{6}$')
+
+    # 8. Omni-Channel Proxy Booking, Duplicate Check & Phone Follow-up Feedback (P1 #6)
+    def test_omni_channel_proxy_booking_and_phone_feedback(self):
+        admin = self.client('admin')
+        slot = future_slot(2, 11)
+        # Elder #1 already has Order #1 on +2 days at 10:00 -> duplicate check warns same-day record
+        st, dup = admin.req(f'/api/orders/check-duplicate?elder_id=1&slot={slot}')
+        self.assertEqual(st, 200)
+        self.assertGreaterEqual(len(dup['matches']), 1)
+
+        st, proxy = admin.req('/api/orders', {
+            'elder_id': 3, 'service_id': 6, 'slot': future_slot(10, 9),
+            'source_channel': 'phone', 'priority': 'urgent',
+            'assessment_basis': '独居老人来电询问助餐补贴', 'offline_ref': 'TEL-001',
+            'note': '电话登记', 'auto_approve': True,
+        })
+        self.assertEqual(st, 201)
+        self.assertEqual(proxy['status'], 'approved')
+        self.assertEqual(proxy['source_channel'], 'phone')
+        self.assertEqual(proxy['priority'], 'urgent')
+
+        # Record phone follow-up feedback on closed Order #4
+        st, pf = admin.req('/api/feedback/phone', {
+            'order_id': 4, 'rating': 4, 'reviewer_role': 'elder',
+            'comment': '电话回访老人表示满意，希望下次提前五分钟敲门。'
+        })
+        self.assertEqual(st, 201)
+        st, fb = admin.req('/api/feedback?source=phone_followup')
+        self.assertEqual(st, 200)
+        self.assertEqual(fb['total'], 1)
+        self.assertEqual(fb['reviews'][0]['source'], 'phone_followup')
+
+    # 9. Recurring Service Plans Generation, Conflict Detection & Pause/Resume (P1 #8)
+    def test_recurring_service_plans_and_conflict_detection(self):
+        fam = self.client('family')
+        st, plans = fam.req('/api/plans')
+        self.assertEqual(st, 200)
+        self.assertGreaterEqual(len(plans['plans']), 1)
+        pid = plans['plans'][0]['id']
+
+        st, gen = fam.req(f'/api/plans/{pid}/generate', {})
+        self.assertEqual(st, 200)
+        self.assertGreaterEqual(len(gen['created']), 1)
+
+        # Idempotent re-generation skips already generated slots
+        st, gen2 = fam.req(f'/api/plans/{pid}/generate', {})
+        self.assertEqual(st, 200)
+        self.assertEqual(len(gen2['created']), 0)
+        self.assertGreaterEqual(len(gen2['skipped']), 1)
+
+        # Pause plan prevents generation
+        self.assertEqual(fam.req(f'/api/plans/{pid}', {'status': 'paused'})[0], 200)
+        self.assertEqual(fam.req(f'/api/plans/{pid}/generate', {})[0], 409)
+        self.assertEqual(fam.req(f'/api/plans/{pid}', {'status': 'active'})[0], 200)
+
+    # 10. 3-Way Order Chat (Elder + Family + Worker) with Role Badges & Image Attachment
+    def test_three_way_order_chat_and_image_upload(self):
+        elder = self.client('elder')
+        fam = self.client('family')
+        worker = self.client('worker')
+        # Order #6 is accepted by worker #3 for elder #1 (陈阿姨), linked to family #5 (陈宁)
+        st, m1 = elder.req('/api/orders/6/chat/visit-3', {'body': '周师傅您好，我在家等您。', 'request_id': 'a' * 32})
+        self.assertEqual(st, 201)
+        self.assertEqual(m1['sender_role'], 'elder')
+        self.assertEqual(m1['sender_role_label'], '老人本人')
+
+        st, m2 = fam.req('/api/orders/6/chat/visit-3', {'body': '门禁密码没变，麻烦多关照。', 'request_id': 'b' * 32})
+        self.assertEqual(st, 201)
+        self.assertEqual(m2['sender_role'], 'family')
+
+        # Worker sees both messages with unread count = 2 and can reply with JPEG image
+        st, ch = worker.req('/api/orders/6/chat')
+        self.assertEqual(st, 200)
+        visit_ch = [c for c in ch['channels'] if c['key'] == 'visit-3'][0]
+        self.assertEqual(visit_ch['unread'], 2)
+
+        img_b64 = base64.b64encode((app.BASE / 'demo_media' / 'lamp.jpg').read_bytes()).decode('ascii')
+        st, m3 = worker.req('/api/orders/6/chat/visit-3', {
+            'body': '收到，已出发。', 'request_id': 'c' * 32, 'image': img_b64
+        })
+        self.assertEqual(st, 201)
+        self.assertIn('image', m3)
+        st, img_bytes = elder.req(f"/api/orders/6/chat/visit-3/image/{m3['id']}")
+        self.assertEqual(st, 200)
+        self.assertTrue(img_bytes.startswith(b'\xff\xd8'))
+
+    # 11. Concurrency Safety on Dispatch & Password Recovery Security
+    def test_concurrent_dispatch_and_password_recovery(self):
+        admin = self.client('admin')
+        fam = self.client('family')
+        slot = future_slot(12, 10)
+        st1, o1 = fam.req('/api/orders', {'elder_id': 1, 'service_id': 1, 'slot': slot})
+        st2, o2 = fam.req('/api/orders', {'elder_id': 3, 'service_id': 1, 'slot': slot})
+        self.assertEqual((st1, st2), (201, 201))
+        self.assertEqual(admin.req(f"/api/orders/{o1['id']}/approve", {})[0], 200)
+        self.assertEqual(admin.req(f"/api/orders/{o2['id']}/approve", {})[0], 200)
+
+        def assign_one(oid):
+            c = self.client('admin')
+            return c.req(f'/api/orders/{oid}/assign', {'worker_id': 3})[0]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            codes = sorted(pool.map(assign_one, (o1['id'], o2['id'])))
+        self.assertEqual(codes, [200, 409])
+
+        # Password recovery code generation & reset invalidates old session
+        elder = self.client('elder')
+        st, rec = elder.req('/api/profile/recovery', {'current_password': 'Demo2027!'})
+        self.assertEqual(st, 200)
+        anon = self.client()
+        st, reset = anon.req('/api/password/reset', {
+            'username': 'elder', 'recovery_code': rec['recovery_code'],
+            'new_password': 'NewPassword2027!', 'confirm_password': 'NewPassword2027!',
+        })
+        self.assertEqual(st, 200)
+        self.assertEqual(elder.req('/api/orders')[0], 401)
+        self.assertEqual(anon.login('elder', 'NewPassword2027!')[0], 200)
+
+    # 12. Security Headers, Origin Check & Demo Populators
+    def test_security_headers_origin_and_populators(self):
+        anon = self.client()
+        st, _ = anon.req('/api/login', {'username': 'elder', 'password': 'Demo2027!'},
+                         headers={'Origin': 'http://evil.example'})
+        self.assertEqual(st, 403)
+
+        pop_db = Path(self.tmp.name) / 'pop.sqlite3'
+        self.assertEqual(populate(pop_db), 200)
+        self.assertEqual(populate(pop_db), 0)
+        self.assertGreater(populate_new_services(pop_db, more=False), 0)
+        self.assertGreater(populate_new_services(pop_db, more=True), 0)
+        self.assertEqual(len(populate_visit_chats(pop_db)), 3)
+        self.assertGreater(populate_support_chats(pop_db), 0)
+
 
 if __name__ == '__main__':
-    unittest.main(verbosity=2)
+    unittest.main()
