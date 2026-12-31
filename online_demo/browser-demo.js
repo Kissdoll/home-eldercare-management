@@ -20,7 +20,7 @@
       '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" ' +
       'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></svg>重置演示数据</button>';
-  document.getElementById('account').before(controls);
+  document.getElementById('demo-bar').append(controls);
   const roleGroup = controls.querySelector('.demo-roles');
   const resetButton = controls.querySelector('#demo-reset');
   const storageKey = 'elder-demo-tab:' + workerURL.pathname;

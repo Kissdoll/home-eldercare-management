@@ -85,6 +85,9 @@ class WorkflowTests(unittest.TestCase):
         return result['id']
 
     def step(self, client, oid, action, expected, data=None):
+        if action=='start':
+            order=self.expect(self.resident,f'orders/{oid}',200)
+            self.expect(self.resident,f'orders/{oid}/arrival',200,{'visit_code':order['visit_code']})
         result = self.expect(client,f'orders/{oid}/{action}',200,data or {})
         if expected:
             self.assertEqual(expected,result['status'])
@@ -95,7 +98,7 @@ class WorkflowTests(unittest.TestCase):
         self.step(self.admin,oid,'approve','approved')
         self.step(self.admin,oid,'assign','assigned',{'worker_id':3})
         accepted = self.step(self.worker,oid,'accept','accepted')
-        self.assertIn('start',{item['key'] for item in accepted['actions']})
+        self.assertNotIn('start',{item['key'] for item in accepted['actions']})
         self.assertNotIn('visit',{item['key'] for item in accepted['actions']})
         self.expect(self.resident,f'orders/{oid}/confirm',409,{})
         started = self.step(self.worker,oid,'start','submitted')

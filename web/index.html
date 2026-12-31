@@ -15,7 +15,9 @@
 <script src="workspace.js" defer></script>
 <script src="profile.js" defer></script>
 <script src="v2_ui.js" defer></script>
+<script src="care.js" defer></script>
 <script src="client.js" defer></script>
+<link rel="stylesheet" href="care.css">
 </head>
 <body>
 <a class="skip-link" href="#app">跳到主要内容</a>
@@ -27,10 +29,14 @@
       <button type="button" class="sos-button" data-global="emergency" aria-haspopup="dialog">紧急求助</button>
       <button type="button" class="quiet care-toggle" data-global="care-mode" aria-pressed="false" title="切换大字高对比长辈关怀模式">关怀大字</button>
     </div>
-    <div id="local-demo-roles" class="local-demo-roles" role="group" aria-label="演示角色快速切换" hidden></div>
+
     <div id="account"></div>
   </div>
 </header>
+<details id="demo-bar" open>
+  <summary>演示工具</summary>
+  <div id="local-demo-roles" class="local-demo-roles" role="group" aria-label="演示角色快速切换" hidden></div>
+</details>
 <main id="app" class="shell" tabindex="-1"><p>正在加载服务台…</p></main>
 <div class="toast" id="notice" role="status" aria-live="polite"></div>
 </body>

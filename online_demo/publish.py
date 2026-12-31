@@ -27,7 +27,7 @@ RUNTIME_FILES = (
     "python_stdlib.zip",
 )
 PYTHON_FILES = (
-    "app.py",
+    "app.py", "care_ops.py",
     "order_chat.py",
     "v2_features.py",
     "migration.py",

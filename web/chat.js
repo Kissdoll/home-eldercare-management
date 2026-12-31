@@ -245,6 +245,7 @@ const orderChat = (() => {
           }
         }
         onRead?.();
+        updateBadges();
       } catch (error) {
         if (isCurrent(state)) setNotice(error.message);
       } finally {

@@ -54,7 +54,7 @@ async function openPublicGuideModal(opener) {
       '<div class="public-service-item"><h3>' + html(s.name) + '</h3>' +
       '<div class="badge-row"><span class="tag-chip">' + html(s.coverage_type) + '</span>' +
       '<span class="tag-chip info">' + html(s.price_hint) + '</span></div>' +
-      '<p><strong>包含：</strong>' + html(s.scope_included || s.description) + '</p>' +
+      '<p><strong>包含：</strong>' + scopeList(s.scope_included || s.description) + '</p>' +
       '<p class="muted"><strong>不含：</strong>' + html(s.scope_excluded || '以社区审核为准') + '</p></div>'
     ).join('');
     openV2Dialog('社区服务公示与参考费用（课程演示）',
@@ -135,7 +135,7 @@ function orderStepperHtml(o) {
       : (o.worker_name || '服务人员') + ' 已到场开始服务，完成后将登记交付事项。',
     closed: '本次服务已结束。如仍有未办妥事项，可点击“复核重开续办”或通过“保密投诉”反馈。',
   };
-  const plain = tips[o.status] || '';
+  const plain = roleTip(o) || tips[o.status] || '';
   const summaryVoice = '服务单' + code(o.id) + '，项目' + o.service_name + '，预约时间' + o.slot.replace('T', ' ') + '，当前状态' +
     (catalog.status[o.status] || o.status) + '。' + plain + (o.visit_code ? '本次来访核验码是' + o.visit_code.split('').join(' ') + '。' : '');
   return '<ol class="order-stepper" aria-label="服务办理进度">' +
@@ -145,11 +145,12 @@ function orderStepperHtml(o) {
 }
 
 function visitCodeCardHtml(o) {
-  if (!o.visit_code) return '';
+  if (!o.visit_code || o.status==='submitted') return '';
+  if(!isResidentRole(user.role))return '<div class="visit-code-box"><strong>'+(user.role==='worker'?'到达后请向老人出示来访码':'请核对来访人员与服务时间')+'</strong><span class="visit-code-digits">'+html(o.visit_code)+'</span></div>';
   return '<div class="visit-code-box"><div><span class="tag-chip good">一次性来访核验码</span>' +
     '<p class="mt-6">上门人员：<strong>' + html(o.worker_name || '待确认') + '</strong> · 开门前请核对此 6 位码，改派换人后自动作废。</p></div>' +
     '<div class="visit-code-actions"><span class="visit-code-digits">' + html(o.visit_code) + '</span>' +
-    '<button type="button" class="quiet" data-verify-code="' + html(o.visit_code) + '">模拟核验</button></div></div>';
+    '<button type="button" class="quiet" data-verify-code="' + html(o.visit_code) + '">查询来访身份</button></div></div>';
 }
 
 function transparencySectionHtml(o) {
@@ -160,7 +161,7 @@ function transparencySectionHtml(o) {
     (o.priority && o.priority !== 'normal' ? '<span class="tag-chip warn">' + html(o.priority_label) + '</span>' : '') +
     (o.parent_order_id ? '<span class="tag-chip warn">续办自 ' + code(o.parent_order_id) + '</span>' : '') +
     '</div>' +
-    (o.scope_included ? '<p><strong>包含事项：</strong>' + html(o.scope_included) + '</p>' : '') +
+    (o.scope_included ? '<p><strong>包含事项：</strong>' + scopeList(o.scope_included) + '</p>' : '') +
     (o.scope_excluded ? '<p class="muted"><strong>服务边界（不含）：</strong>' + html(o.scope_excluded) + '</p>' : '') +
     (o.reassignment_plan ? '<p class="warn-text"><strong>替代/接续安排：</strong>' + html(o.reassignment_plan) + '</p>' : '') +
     '</div>';
@@ -177,6 +178,8 @@ function safetyAndToolsHtml(o) {
     const b = o.visit_brief;
     const rows = [
       ['楼栋片区', b.zone],
+      ...(b.quiet_from?[['勿扰时段',b.quiet_from+' 至 '+b.quiet_to]]:[]),
+      ...(b.emergency?[['紧急联系人',b.emergency]]:[]),
       ['门禁与入户提示', b.access_info],
       ['老人行动能力', b.mobility_level],
       ['沟通与听觉习惯', b.communication_pref],
@@ -224,13 +227,13 @@ function smartDispatchFieldHtml(o) {
       ].filter(Boolean).join('');
       const warns = c.warnings.length ? '<ul class="dispatch-warnings">' + c.warnings.map(w => '<li>' + html(w) + '</li>').join('') + '</ul>' : '';
       return '<label class="dispatch-option"><input type="radio" name="worker_id" value="' + c.id + '" required' +
-        (idx === 0 && !c.same_slot_conflict ? ' checked' : '') + (c.same_slot_conflict ? ' disabled' : '') + '>' +
+        (idx === 0 && !c.same_slot_conflict && c.skill_match ? ' checked' : '') + (c.same_slot_conflict || !c.skill_match ? ' disabled' : '') + '>' +
         '<div><strong>' + html(c.name) + (c.gender ? '（' + html(c.gender) + '）' : '') + '</strong>' +
         '<div class="badge-row">' + tags + '</div>' +
         (c.certificate_info ? '<div class="muted small-meta">资质：' + html(c.certificate_info) + '</div>' : '') +
         warns + '</div></label>';
     }).join('') + '</div>' +
-    '<label class="checkbox-inline"><input type="checkbox" name="force_override" value="1"> 技能不符时由管理员特批派单（需在下方说明原因）</label></div>';
+    '<label class="checkbox-inline"><input type="checkbox" name="force_override" value="1"> 已协调勿扰时间、人员偏好或跨区排班冲突（有提示时请填写协调原因）</label></div>';
 }
 
 /* Elder Self-Service Consents & Visit Safety Brief View */
@@ -289,6 +292,7 @@ function elderConsentContent(data) {
     '</select></label>' +
     '<label>首选熟人服务人员<select name="preferred_worker_id">' + workerOpts + '</select></label>' +
     '<label class="span">居家环境与安全提示（宠物、防滑等）<input name="safety_risks" maxlength="240" value="' + html(brief.safety_risks) + '"></label>' +
+    preferenceFields(brief) +
     '<label class="span">希望服务人员记住的生活习惯/交接要点<textarea name="handover_note" rows="2" maxlength="300">' + html(brief.handover_note) + '</textarea></label>' +
     '</div><p class="error" role="alert" hidden></p><div class="form-actions"><button class="primary">保存入户安全卡</button></div></form></div></section>';
 }
@@ -297,7 +301,9 @@ function elderConsentContent(data) {
 async function complaintsView(presetOrderId = '', page = 1) {
   if (user.role === 'worker') return;
   const request = ++viewRequest;
-  const data = user.role === 'admin' ? await queryPage('complaints',{},page) : null;
+  const data = user.role === 'admin' ? await queryPage('complaints',{status:complaintStatus},page) : null;
+  const recent = data ? [] : (await api('orders?recent=1')).orders;
+  if(presetOrderId && !recent.some(o=>o.id==presetOrderId))recent.unshift(await api('orders/'+presetOrderId));
   if (request !== viewRequest) return;
   resetContent();
   const isAdmin = user.role === 'admin';
@@ -305,7 +311,7 @@ async function complaintsView(presetOrderId = '', page = 1) {
     '<p class="muted">本通道与服务人员彻底隔离，涉事服务人员无法看到您的投诉内容，不会影响后续正常服务。</p>' +
     '<form id="complaint-form"><div class="fields">' +
     '<label>投诉分类<select name="category" required>' + catalog.complaint_categories.map(c => option(c, c)).join('') + '</select></label>' +
-    '<label>关联服务单号（选填数字 ID）<input name="order_id" type="number" min="1" value="' + html(presetOrderId) + '" placeholder="例如：4"></label>' +
+    '<label>关联服务单（选填）<select name="order_id">'+option('','不关联具体服务单')+recent.map(o=>option(o.id,code(o.id)+' · '+o.service_name+' · '+o.slot.slice(5,10))).join('')+'</select></label>' +
     '<label class="span">具体情况说明<textarea name="content" rows="3" required maxlength="800" placeholder="请说明遇到的问题、经过和您的诉求"></textarea></label>' +
     '<label class="checkbox-inline span"><input type="checkbox" name="anonymous" value="1"> 匿名提交（社区处理时隐藏我的姓名）</label>' +
     '</div><p class="error" role="alert" hidden></p><div class="form-actions"><button class="primary">提交保密投诉</button></div></form></section>' : '';
@@ -314,9 +320,12 @@ async function complaintsView(presetOrderId = '', page = 1) {
   workspaceFrame('complaints', isAdmin ? '保密投诉处理' : '保密投诉',
     isAdmin ? '请安排非涉事人员在承诺期限内回访办结。' : '这里的反馈只交给社区处理，不会显示给服务人员。',
     formHtml + (data ? '<section class="panel" data-complaint-list><h2>' + (isAdmin ? '全部投诉队列' : '我的投诉记录') + '（' + data.total + '）</h2>' +
-    complaintCards(data,isAdmin) + complaintPager(data)+'</section>':''),'',data?'':historyButton);
+    complaintFilter() + complaintCards(data,isAdmin) + complaintPager(data)+'</section>':''),'',data?'':historyButton);
   const listing=app.querySelector('[data-complaint-list]');
+  if(!listing)app.querySelector('#complaint-form select[name=order_id]').value=String(presetOrderId||'');
   if(listing) {
+    listing.querySelector('select').value=complaintStatus;
+    listing.querySelector('select').onchange=e=>{complaintStatus=e.target.value; complaintsView().catch(err=>toast(err.message));};
     listing.dataset.page=data.page;
     listing.addEventListener('click',e=>{
       const btn=e.target.closest('[data-complaint-page]:not(:disabled)');
@@ -331,23 +340,25 @@ function complaintCards(data,isAdmin) {
     '<p class="muted mt-3">反映人：' + html(c.reporter_name) +
     (c.order_id ? ' · 关联 ' + code(c.order_id) + (c.service_name ? '（' + html(c.service_name) + '）' : '') : '') + '</p></div>' +
     '<span class="tag-chip ' + (c.status === 'resolved' ? 'good' : c.status === 'investigating' ? 'info' : 'warn') + '">' + html(c.status_label) + '</span></div>' +
-    '<p class="m0 pre-wrap">' + html(c.content) + '</p>' +
+    '<p class="m0 pre-wrap">' + html(c.content.replace(/^【课程演示】\s*/,'')) + '</p>' +
     '<p class="muted small-meta m0">承诺办结期限：' + html(c.deadline_at || '2个工作日内') +
-    (c.handler_name ? ' · 独立承办人：' + html(c.handler_name) : '') + '</p>' +
-    (c.resolution_note ? '<div class="transparency-card m0"><strong>处理结果：</strong>' + html(c.resolution_note) + '</div>' : '') +
+    (c.handler_name ? ' · 独立承办人：' + html(c.handler_name.replace('课程演示专席','社区回访专席')) : '') + '</p>' +
+    (c.resolution_note ? '<div class="transparency-card m0"><strong>处理结果：</strong>' + html(c.resolution_note.replace(/^【课程演示】\s*/,'')) + '</div>' : '') +
+    complaintExtra(c,isAdmin) +
     (isAdmin ? '<details><summary class="details-summary">登记独立核查与处理结果</summary>' +
       '<form class="complaint-handle-form" data-cid="' + c.id + '">' +
       '<label>处理状态<select name="status">' + Object.entries(catalog.complaint_status).map(([k, v]) =>
         '<option value="' + k + '"' + (k === c.status ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
-      '<label>指定独立处理人（须与被投诉人员分离）<input name="handler_name" maxlength="40" value="' + html(c.handler_name || user.name) + '"></label>' +
+      '<label>指定独立处理人（须与被投诉人员分离）<input name="handler_name" maxlength="40" value="' + html((c.handler_name || user.name).replace('课程演示专席','社区回访专席')) + '"></label>' +
       '<label>承诺回复日期<input name="deadline_at" type="date" value="' + html(c.deadline_at) + '"></label>' +
-      '<label>核查与反馈说明<textarea name="resolution_note" rows="2" maxlength="600">' + html(c.resolution_note) + '</textarea></label>' +
+      '<label>核查与反馈说明<textarea name="resolution_note" rows="2" maxlength="600">' + html(c.resolution_note.replace(/^【课程演示】\s*/,'')) + '</textarea></label>' +
       '<p class="error" role="alert" hidden></p><div class="form-actions"><button class="primary">保存处理结果</button></div></form></details>' : '') +
     '</article>'
   ).join('') + '</div>' : '<p class="workspace-empty">暂无投诉或服务异议记录。</p>';
 
 }
 function complaintPager(data) {
+  if(data.pages<=1)return '<nav class="complaint-pager"><span>共 '+data.total+' 条</span></nav>';
   return '<nav class="complaint-pager" aria-label="投诉记录分页"><span aria-live="polite">第 '+data.page+' / '+data.pages+' 页 · 共 '+data.total+' 条 · 每页 10 条</span>'+
     '<div><button class="quiet" type="button" data-complaint-page="'+(data.page-1)+'" '+(data.page<=1?'disabled':'')+'>上一页</button> '+
     '<button class="quiet" type="button" data-complaint-page="'+(data.page+1)+'" '+(data.page>=data.pages?'disabled':'')+'>下一页</button></div></nav>';
@@ -470,9 +481,10 @@ async function proxyBookingView() {
   workspaceFrame('proxy', '电话 / 窗口代录与线下核验',
     '将电话热线、社区窗口和入户走访收集到的需求录回统一排班队列，与线上申请同等受理并自动查重。',
     '<section class="panel"><h2>代客建单（统一排队与跨渠道查重）</h2>' +
-    '<form id="proxy-order-form"><div class="fields">' +
+    '<button type="button" class="quiet" data-care="quick">＋ 快速建档并代录</button><form id="proxy-order-form"><div class="fields">' +
     '<label>服务对象<select name="elder_id" required>' + elderOpts + '</select></label>' +
     '<label>服务项目<select name="service_id" required>' + catalog.services.map(s => option(s.id, s.name + '（' + s.coverage_type + '）')).join('') + '</select></label>' +
+    '<label class="span" hidden id="proxy-custom">自定义服务名称<input name="custom_service_name" maxlength="40"></label>'+
     '<label>受理来源渠道<select name="source_channel">' +
     option('phone', '社区电话代录') + option('window', '社区窗口代录') + option('home_visit', '入户走访代录') + '</select></label>' +
     '<label>轻重缓急分级<select name="priority">' +
@@ -490,6 +502,12 @@ async function proxyBookingView() {
     '<section class="panel"><h2>无账号老人家属关联核验（' + data.pending_verifications.length + '）</h2>' + verifyHtml + '</section>'
   );
   const form = app.querySelector('#proxy-order-form');
+  form.elements.service_id.onchange=()=>{
+    const custom=catalog.services.find(s=>s.id===Number(form.elements.service_id.value))?.custom;
+    form.querySelector('#proxy-custom').hidden=!custom;
+    form.elements.custom_service_name.required=!!custom;
+  };
+  mountSlots(form);
   const dupBox = app.querySelector('#proxy-duplicate-box');
   async function runDupCheck() {
     if (!form.elements.elder_id.value || !form.elements.date.value) return;
@@ -533,6 +551,7 @@ async function recurringPlansView() {
       '<p class="muted mt-3">每' + html(daysText) + ' ' + html(p.hour) + ' · ' + html(p.start_date) + ' 至 ' + html(p.end_date) + '</p></div>' +
       '<span class="tag-chip ' + (p.status === 'active' ? 'good' : 'warn') + '">' + stLabel + '</span></div>' +
       (p.note ? '<p class="m0">' + html(p.note) + '</p>' : '') +
+      planCalendar(p) +
       '<p class="muted small-meta m0">已生成有效工单：<span data-plan-count>' + p.generated_count + '</span> 条 · 创建人：' + html(p.creator_name) + '</p>' +
       '<div class="form-actions">' +
       (p.status === 'active' ? '<button type="button" class="primary" data-ui="generate-plan" data-plan-id="' + p.id + '">生成未来14天工单</button>' +

@@ -72,6 +72,14 @@ def initialize_demo(path):
     if new:
         with database(path) as db:
             import_examples(db, apply=True)
+            db.execute("""INSERT OR IGNORE INTO service_feedback(order_id,rating,comment,created_at)
+                VALUES(4,5,'上门前先来电确认，检查后讲解得很清楚。','2026-12-10T06:00:00Z')""")
+            example = db.execute("""INSERT INTO elders(name,address,zone)
+                VALUES('林阿姨','示例小区 3 栋','长青片区')""").lastrowid
+            db.execute("""INSERT INTO elder_profiles(elder_id,full_name,phone)
+                VALUES(?,'林春华','000-0000-0000')""",(example,))
+            db.execute("""INSERT INTO care_preferences(elder_id,living_alone,enrolled)
+                VALUES(?,1,date('now','-60 days'))""",(example,))
 
 
 initialize_demo(DEMO_DB)

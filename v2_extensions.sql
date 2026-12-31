@@ -60,3 +60,49 @@ CREATE TABLE IF NOT EXISTS elder_consent_events (
     can_view_health INTEGER NOT NULL CHECK(can_view_health IN (0,1)),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
+
+CREATE TABLE IF NOT EXISTS care_preferences (
+    elder_id INTEGER PRIMARY KEY REFERENCES elders(id) ON DELETE CASCADE,
+    quiet_from TEXT DEFAULT '', quiet_to TEXT DEFAULT '', emergency TEXT DEFAULT '',
+    living_alone INTEGER DEFAULT 0, enrolled TEXT DEFAULT (date('now','+8 hours'))
+);
+CREATE TABLE IF NOT EXISTS arrival_checks (
+    order_id INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+    actor INTEGER REFERENCES users(id), method TEXT, note TEXT, checked TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS brief_reads (
+    id INTEGER PRIMARY KEY, elder_id INTEGER REFERENCES elders(id) ON DELETE CASCADE,
+    actor INTEGER REFERENCES users(id), order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
+    seen TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS complaint_reply (
+    complaint_id INTEGER PRIMARY KEY REFERENCES complaints(id) ON DELETE CASCADE, answer TEXT
+);
+CREATE TABLE IF NOT EXISTS plan_changes (
+    plan_id INTEGER REFERENCES recurring_plans(id) ON DELETE CASCADE,
+    original TEXT, replacement TEXT, PRIMARY KEY(plan_id,original)
+);
+CREATE TABLE IF NOT EXISTS observations (
+    order_id INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+    flags TEXT, recorded TEXT DEFAULT CURRENT_TIMESTAMP, followup TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS expense_cards (
+    id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
+    worker_id INTEGER REFERENCES users(id), kind TEXT, description TEXT, cents INTEGER,
+    receipt TEXT DEFAULT '', accepted_by INTEGER REFERENCES users(id), created TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS care_calls (
+    id INTEGER PRIMARY KEY, elder_id INTEGER REFERENCES elders(id) ON DELETE CASCADE,
+    actor INTEGER REFERENCES users(id), note TEXT, called TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+
+CREATE TABLE IF NOT EXISTS subsidy_reviews (
+    elder_id INTEGER REFERENCES elders(id) ON DELETE CASCADE, month TEXT,
+    status TEXT CHECK(status IN ('符合','不符合','待核实')), actor INTEGER REFERENCES users(id),
+    reviewed TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(elder_id,month)
+);
+CREATE TABLE IF NOT EXISTS disputed_expenses (
+    card_id INTEGER PRIMARY KEY REFERENCES expense_cards(id) ON DELETE CASCADE,
+    actor INTEGER REFERENCES users(id), recorded TEXT DEFAULT CURRENT_TIMESTAMP
+);

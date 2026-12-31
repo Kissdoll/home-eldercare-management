@@ -11,6 +11,7 @@ import json
 import re
 import secrets
 import sqlite3
+import care_ops as ops
 import threading
 import time
 
@@ -54,7 +55,7 @@ ACTIONS = {
     'decline': ({'worker'}, {'assigned'}, 'approved', '退单'),
     'elder_decline': ({'elder'}, {'assigned', 'accepted'}, 'approved', '今日不便上门'),
     'start': ({'worker'}, {'accepted'}, 'submitted', '开始服务'),
-    'visit': ({'worker'}, {'accepted', 'submitted'}, 'submitted', '提交履约记录'),
+    'visit': ({'worker'}, {'submitted'}, 'submitted', '提交履约记录'),
     'confirm': ({'elder', 'family'}, {'submitted'}, 'closed', '确认完成'),
 }
 ELDER_DETAIL_LIMITS = {
@@ -106,6 +107,17 @@ def initialize(path):
         try:
             sql = '\n'.join((BASE / name).read_text(encoding='utf-8') for name in scripts)
             db.executescript('BEGIN IMMEDIATE;\n' + sql)
+            db.execute("""INSERT OR IGNORE INTO care_preferences(elder_id,quiet_from,quiet_to)
+                SELECT elder_id,'12:30','14:00' FROM elder_visit_brief WHERE handover_note LIKE '%12:30-14:00%'""")
+            # Complete missing catalogue rows without replacing recorded outcomes or follow-up subsets.
+            for order in db.execute("""SELECT o.id,o.status,s.scope_included FROM orders o JOIN services s ON o.service_id=s.id
+                    WHERE o.parent_order_id IS NULL AND o.custom_service_name='' AND EXISTS
+                    (SELECT 1 FROM order_deliverables d WHERE d.order_id=o.id)"""):
+                existing = {r[0] for r in db.execute('SELECT title FROM order_deliverables WHERE order_id=?',(order['id'],))}
+                for title in re.split('[;；]',order['scope_included']):
+                    if title.strip() and title.strip() not in existing:
+                        db.execute("INSERT INTO order_deliverables(order_id,title,status,note) VALUES(?,?,'pending',?)",
+                                   (order['id'],title.strip(),'历史未记录' if order['status']=='closed' else ''))
             db.commit()
         except BaseException:
             db.rollback()
@@ -440,6 +452,13 @@ def order_details(db, user, oid):
     if item['status'] not in {'assigned', 'accepted', 'submitted'}:
         item['visit_code'] = ''
 
+    item['arrival'] = next(iter(ops.rows(db,"""SELECT a.checked,a.method,u.name FROM arrival_checks a
+        JOIN users u ON a.actor=u.id WHERE a.order_id=?""",(oid,))),None)
+    item['quiet_warning'] = ops.quiet_warning(db,item['elder_id'],item['slot']) if item['visit_brief'] else ''
+    item['cards'] = ops.rows(db,"""SELECT id,kind,description,cents,accepted_by,length(receipt)>0 AS photo,
+        id IN (SELECT card_id FROM disputed_expenses) AS disputed
+        FROM expense_cards WHERE order_id=? AND worker_id=? ORDER BY id""",(oid,item['worker_id'])) if (
+            user['role']=='worker' or ops.authorized(db,user,item['elder_id'])) else []
     item['deliverables'] = [dict(r) for r in db.execute(
         'SELECT id, title, status, note FROM order_deliverables WHERE order_id=? ORDER BY id',
         (oid,),
@@ -480,6 +499,10 @@ def order_details(db, user, oid):
         if user['role'] in entry[0] and item['status'] in entry[1]
         and (key != 'visit' or (item['status'] == 'submitted' and item['outcome'] is None))
     ]
+    if item['status']=='accepted' and not item['arrival']:
+        item['actions'] = [a for a in item['actions'] if a['key']!='start']
+        if ops.authorized(db,user,item['elder_id']):
+            item['actions'].insert(0,dict(key='arrival',label='确认到场'))
     if can_reschedule(user, item):
         item['actions'].append({'key': 'reschedule', 'label': '改约'})
     item['source_channel_label'] = CHANNELS.get(item['source_channel'], item['source_channel'])
@@ -564,6 +587,7 @@ def create_order(db, user, payload):
     service = db.execute('SELECT name FROM services WHERE id=?', (service_id,)).fetchone()
     if not service:
         raise ApiError(400, '服务项目不存在。')
+    ops.check_quota(db,elder_id,service_id,slot)
     custom_name = custom_detail = ''
     if service['name'] == CUSTOM_SERVICE:
         custom_name = validated_string(payload, 'custom_service_name', 40)
@@ -608,6 +632,7 @@ def reschedule_order(db, user, oid, payload):
         raise ApiError(409, '当前服务单状态不支持改约，请通过沟通中心联系管理员或使用“今日不便上门”。')
     slot = validated_string(payload, 'slot', 16, True)
     validate_slot(slot)
+    ops.check_quota(db,order['elder_id'],order['service_id'],slot,oid)
     if slot == order['slot']:
         raise ApiError(400, '请选择与原预约不同的时段。')
     note = validated_string(payload, 'note', 160, True)
@@ -616,6 +641,11 @@ def reschedule_order(db, user, oid, payload):
             updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?""", (slot, oid))
     except sqlite3.IntegrityError:
         raise ApiError(409, '新时段与服务对象或服务人员的已有预约冲突。')
+    if order['plan_id']:
+        origin = db.execute('SELECT original FROM plan_changes WHERE plan_id=? AND replacement=?',
+                            (order['plan_id'],order['slot'])).fetchone()
+        db.execute('INSERT OR REPLACE INTO plan_changes VALUES(?,?,?)',
+                   (order['plan_id'],origin[0] if origin else order['slot'],slot))
     old_slot = order['slot'].replace('T', ' ')
     new_slot = slot.replace('T', ' ')
     log_event(db, oid, user['id'], 'reschedule', order['status'], order['status'],
@@ -631,6 +661,7 @@ def reopen_order(db, user, oid, payload):
         raise ApiError(409, '仅已结束的服务单支持复核重开续办。')
     slot = validated_string(payload, 'slot', 16, True)
     validate_slot(slot)
+    ops.check_quota(db,original['elder_id'],original['service_id'],slot)
     reason = validated_string(payload, 'note', 180, True)
     pending_text = original.get('pending_items') or ''
     full_note = f"续办/重开自 YL-{oid:04d}：{reason}" + (f"（原遗留：{pending_text}）" if pending_text else '')
@@ -663,6 +694,19 @@ def reopen_order(db, user, oid, payload):
 
 
 def transition(db, user, oid, action, payload):
+    if action in ('arrival','card'):
+        order = order_details(db,user,oid)
+        if action=='card':
+            return ops.expense(db,user,order,payload)
+        ops.require(ops.authorized(db,user,order['elder_id']))
+        ops.require(order['status']=='accepted' and not order['arrival'],'请刷新并核对接单状态。',409)
+        ops.require(order['visit_code'] and payload.get('visit_code')==order['visit_code'],'来访码不匹配，请暂停并联系社区核实。',409)
+        admin = user['role']=='admin'
+        method = payload.get('method') if admin else '住户核对'
+        ops.require(method in ('电话核实','纸质签收') if admin else True,'请选择核实方式。',400)
+        db.execute('INSERT INTO arrival_checks(order_id,actor,method,note) VALUES(?,?,?,?)',
+                   (oid,user['id'],method,validated_string(payload,'note',240,admin)))
+        return order_details(db,user,oid)
     command = ACTIONS.get(action)
     if command is None:
         raise ApiError(400, '未知的处理操作。')
@@ -670,13 +714,24 @@ def transition(db, user, oid, action, payload):
         raise ApiError(403, '当前角色无法执行该操作。')
     item = order_details(db, user, oid)
     old, new = item['status'], command[2]
-    if old not in command[1]:
+    no_show = action=='visit' and old=='accepted' and payload.get('outcome')=='failed'
+    if no_show:
+        if item['arrival']:
+            raise ApiError(409,'该单已确认到场，请按实际情况记录。')
+        payload = {**payload,'flags':['无人应门']}
+    if old not in command[1] and not no_show:
         raise ApiError(409, '服务单状态已变化，请刷新后处理。')
     note = validated_string(payload, 'note', 240, action in {'reject', 'reassign', 'decline', 'elder_decline', 'visit'})
     reassignment_plan = validated_string(payload, 'reassignment_plan', 200)
     worker_id = item['worker_id']
     visit_code = item['visit_code']
     confirmed_by_role = item['confirmed_by_role']
+    if action=='start' and not item['arrival']:
+        raise ApiError(409,'需老人、家属或社区核实到场后才能开始服务。')
+    if action=='confirm' and item['outcome']!='failed' and any(not c['accepted_by'] and not c['disputed'] for c in item['cards']):
+        raise ApiError(409,'请先核对本单待确认的费用与现场加项。')
+    if action in ('assign','reassign','decline','elder_decline','cancel'):
+        db.execute('DELETE FROM arrival_checks WHERE order_id=?',(oid,))
 
     if action in {'assign', 'reassign'}:
         worker_id = integer(payload, 'worker_id')
@@ -686,17 +741,28 @@ def transition(db, user, oid, action, payload):
             raise ApiError(400, '请选择有效服务人员。')
         candidates = {c['id']: c for c in dispatch_recommendations(db, oid)}
         chosen = candidates.get(worker_id)
-        if chosen and not chosen['skill_match'] and (payload.get('force_override') is not True or not note):
+        if not chosen or chosen['same_slot_conflict']:
+            raise ApiError(409,'服务人员时段冲突或不可派单。')
+        if not chosen['skill_match']:
             raise ApiError(
                 409,
-                f"「{chosen['name']}」缺少该服务所需技能「{chosen['required_skill']}」，请改选匹配人员或勾选特批派单并说明原因。",
+                f"「{chosen['name']}」缺少该服务所需技能「{chosen['required_skill']}」，请改选具备该技能的人员。",
             )
+        if chosen['override_required']:
+            if payload.get('force_override') is not True or not note:
+                raise ApiError(409,'请先核实排班提示，勾选确认并填写协调原因。')
+            note = '已协调：' + note
         visit_code = generate_visit_code(db)
         if action == 'reassign' and reassignment_plan:
             note = f"{note}｜替代方案：{reassignment_plan}" if note else reassignment_plan
     if action in {'decline', 'elder_decline'}:
         worker_id = None
         visit_code = ''
+    if action in {'cancel', 'reject'} and item['plan_id']:
+        origin=db.execute('SELECT original FROM plan_changes WHERE plan_id=? AND replacement=?',
+                          (item['plan_id'],item['slot'])).fetchone()
+        db.execute('INSERT OR REPLACE INTO plan_changes VALUES(?,?,?)',
+                   (item['plan_id'],origin[0] if origin else item['slot'],''))
     if action in {'cancel', 'reject'}:
         visit_code = ''
     if action == 'visit':
@@ -725,6 +791,7 @@ def transition(db, user, oid, action, payload):
             'INSERT INTO visits(order_id,worker_id,outcome,detail,pending_items) VALUES (?,?,?,?,?)',
             (oid, user['id'], outcome, note, pending_items),
         )
+        ops.record_observation(db,oid,payload)
         handover_note = validated_string(payload, 'handover_note', 300)
         if handover_note:
             update_handover_note(db, item['elder_id'], handover_note)
@@ -971,11 +1038,10 @@ def workspace_summary(db, user):
     ).fetchone()[0]
     incomplete = db.execute(f'''SELECT count(*) FROM orders o JOIN visits v ON v.order_id=o.id
         WHERE {allowed} AND v.outcome IN ('failed','partial') AND o.status='closed' ''', args).fetchone()[0]
-    rows = db.execute(f'''{ORDER_SELECT} WHERE {active}
-        ORDER BY CASE o.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,
-                 CASE WHEN o.status IN ('pending','approved','assigned') THEN 0
-                      WHEN o.status='submitted' THEN 1 ELSE 2 END,
-                 o.slot, o.id LIMIT 8''', args)
+    sort = ("CASE WHEN o.status='submitted' THEN 0 ELSE 1 END" if user['role'] in RESIDENT_ROLES else
+            "CASE o.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, "
+            "CASE WHEN o.status IN ('pending','approved','assigned') THEN 0 WHEN o.status='submitted' THEN 1 ELSE 2 END")
+    rows = db.execute(f"{ORDER_SELECT} WHERE {active} ORDER BY {sort},o.slot,o.id LIMIT 8",args)
     shortcuts = []
     for r in rows:
         item = {field: r[field] for field in ORDER_SUMMARY_FIELDS}
@@ -985,6 +1051,9 @@ def workspace_summary(db, user):
     extra = {}
     if user['role'] == 'elder':
         elder_row = db.execute('SELECT id FROM elders WHERE user_id=?', (user['id'],)).fetchone()
+        extra['visits'] = [dict(r) for r in db.execute(f"""SELECT o.id,o.slot,o.visit_code,w.name AS worker_name,s.name AS service_name
+            FROM orders o JOIN services s ON o.service_id=s.id JOIN users w ON w.id=o.worker_id
+            WHERE {allowed} AND o.status='accepted' AND o.visit_code<>'' ORDER BY o.slot,o.id""",args)]
         extra['pending_consents'] = db.execute(
             "SELECT count(*) FROM elder_access WHERE elder_id=? AND consent_status='pending_elder'",
             (elder_row['id'],),
@@ -1013,6 +1082,8 @@ def day_schedule(db, user, query):
         (*args, day + 'T00:00', day + 'T23:59'))
     return {
         'day': day, 'today': today_local(),
+        'nearby':ops.rows(db,f"""SELECT substr(slot,1,10) AS day,count(*) AS n FROM orders o WHERE {allowed}
+            AND o.slot>=? AND o.status NOT IN ('cancelled','rejected','closed') GROUP BY 1 ORDER BY 1 LIMIT 6""",(*args,today_local())) ,
         'orders': [{field: r[field] for field in ORDER_SUMMARY_FIELDS} for r in rows],
     }
 
@@ -1183,6 +1254,10 @@ class Handler(BaseHTTPRequestHandler):
                 '/calendar.js': ('calendar.js', 'text/javascript'),
                 '/chat.js': ('chat.js', 'text/javascript'),
                 '/speech.js': ('speech.js', 'text/javascript'),
+                '/family.svg': ('family.svg','image/svg+xml'),
+                '/arrow.svg': ('arrow.svg','image/svg+xml'),
+                '/care.js': ('care.js','text/javascript'),
+                '/care.css': ('care.css','text/css'),
                 '/workspace.js': ('workspace.js', 'text/javascript'),
                 '/profile.js': ('profile.js', 'text/javascript'),
                 '/v2_ui.js': ('v2_ui.js', 'text/javascript'),
@@ -1204,6 +1279,8 @@ class Handler(BaseHTTPRequestHandler):
                     r'|support/[0-9]{1,18}/chat/general)', path,
                 )
                 limit = (CHAT_IMAGE_MAX + 2) // 3 * 4 + 8192 if image_message else 16384
+                if path.endswith('/card'):
+                    limit = (CHAT_IMAGE_MAX+2)//3*4+8192
                 if path == '/api/profile/elders':
                     limit = ((MAX_CONSENT_VIDEO + 2)//3)*4 + 32768
                 payload = self.json_input(limit)
@@ -1285,6 +1362,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({'error': '数据服务暂不可用，请稍后重试。'}, 503)
 
     def business(self, method, path, db, user, payload, query):
+        if path.startswith('/api/care/'):
+            return ops.operations(db,user,method,path[10:],payload,query),200
         if path == '/api/profile':
             if method == 'GET':
                 return profile_details(db, user), 200
@@ -1356,6 +1435,8 @@ class Handler(BaseHTTPRequestHandler):
                     details['identity_number'] = '（受隐私保护隐藏）'
                     for field in ('former_employer','marital_status','children_location','notes'):
                         details[field] = ''
+                if details['can_view_health'] and details['consent_status'] in ('active','pending_verify'):
+                    db.execute('INSERT INTO brief_reads(elder_id,actor) VALUES(?,?)',(elder_id,user['id']))
                 details['visit_brief'] = get_visit_brief(db, elder_id) if details['consent_status'] in ('active', 'pending_verify') and details['can_view_health'] else None
                 return details, 200
             rows = db.execute("""
@@ -1479,6 +1560,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/complaints' and method == 'GET':
             return list_complaints(db, user, query_value(query, 'status'), page_number(query)), 200
         if path == '/api/complaints' and method == 'POST':
+            if payload.get('order_id'):
+                order_details(db,user,integer(payload,'order_id'))
             return create_complaint(db, user, payload), 201
         complaint_match = re.fullmatch(r'/api/complaints/([0-9]{1,18})', path)
         if complaint_match and method == 'POST':
@@ -1554,7 +1637,16 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(404, '未找到可查看的服务单。')
                 return chat_request(db, user, order, method, pieces[4:], query, payload)
             if len(pieces) == 3 and method == 'GET':
-                return order_details(db, user, oid), 200
+                details = order_details(db,user,oid)
+                if query.get('receipt'):
+                    cid=query_id(query,'receipt')
+                    ops.require(any(c['id']==cid and c['photo'] for c in details['cards']))
+                    return {'image':db.execute('SELECT receipt FROM expense_cards WHERE id=?',(cid,)).fetchone()[0]},200
+                if query.get('summary'):
+                    return {k:details[k] for k in ('id','cards','status')},200
+                if details['visit_brief']:
+                    db.execute('INSERT INTO brief_reads(elder_id,actor,order_id) VALUES(?,?,?)',(details['elder_id'],user['id'],oid))
+                return details,200
             if len(pieces) == 4 and method == 'POST':
                 if pieces[3] == 'review':
                     return submit_feedback(db, user, oid, payload), 201

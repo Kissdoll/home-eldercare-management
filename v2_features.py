@@ -186,6 +186,7 @@ def get_visit_brief(db, elder_id):
         return None
     return {
         'elder_id': elder_id,
+        **dict(db.execute('SELECT quiet_from,quiet_to,emergency,living_alone FROM care_preferences WHERE elder_id=?',(elder_id,)).fetchone() or {}),
         'access_info': row['access_info'] or '',
         'mobility_level': row['mobility_level'] or '',
         'communication_pref': row['communication_pref'] or '',
@@ -200,6 +201,14 @@ def get_visit_brief(db, elder_id):
 
 
 def save_visit_brief(db, elder_id, payload):
+    if 'quiet_from' in payload:
+        start,end=(clean_str(payload,k,5) for k in ('quiet_from','quiet_to'))
+        if (start or end) and (not all(re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',x) for x in (start,end)) or start>=end):
+            raise FeatureError(400,'请填写完整的同日勿扰时间段，结束时间应晚于开始。')
+        db.execute('''INSERT INTO care_preferences(elder_id,quiet_from,quiet_to,emergency,living_alone)
+                      VALUES(?,?,?,?,?) ON CONFLICT(elder_id) DO UPDATE SET quiet_from=excluded.quiet_from,
+                      quiet_to=excluded.quiet_to,emergency=excluded.emergency,living_alone=excluded.living_alone''',
+                   (elder_id,start,end,clean_str(payload,'emergency',80),int(bool(payload.get('living_alone')))))
     access_info = clean_str(payload, 'access_info', 240)
     mobility_level = clean_str(payload, 'mobility_level', 160)
     communication_pref = clean_str(payload, 'communication_pref', 160)
@@ -530,6 +539,8 @@ def dispatch_recommendations(db, order_id):
     """, (order_id,)).fetchone()
     if not order:
         return []
+    from care_ops import quiet_warning
+    quiet = quiet_warning(db,order['elder_id'],order['slot'])
     day = order['slot'][:10]
     hour = int(order['slot'][11:13])
     req_skill = (order['required_skill'] or '').strip()
@@ -550,9 +561,7 @@ def dispatch_recommendations(db, order_id):
     for w in workers:
         wid = w['id']
         skills_list = [s.strip() for s in (w['skills'] or '').split(',') if s.strip()]
-        skill_match = (not req_skill) or (req_skill == '通用') or (req_skill in skills_list) or ('通用' in skills_list and req_skill not in ('维修', '理发'))
-        if req_skill in ('维修', '理发', '适老检查', '数字协助', '助餐配送'):
-            skill_match = req_skill in skills_list
+        skill_match = not req_skill or req_skill=='通用' or req_skill in skills_list
         w_gender = w['gender'] or ''
         if not pref_gender:
             gender_match = 'neutral'
@@ -568,7 +577,7 @@ def dispatch_recommendations(db, order_id):
               AND o.status IN ('assigned','accepted','submitted','closed')
         """, (wid, order_id, day + '%')).fetchall()
         same_slot_conflict = any(r['slot'] == order['slot'] for r in day_orders)
-        warnings = []
+        warnings = [quiet] if quiet else []
         if same_slot_conflict:
             warnings.append('同时段已有任务（冲突不可派）')
         for r in day_orders:
@@ -613,6 +622,7 @@ def dispatch_recommendations(db, order_id):
             'skill_match': skill_match,
             'gender_match': gender_match,
             'is_preferred': is_preferred,
+            'override_required':bool(quiet or any('跨片区' in x for x in warnings) or len(day_orders)>=max_daily or gender_match=='mismatch'),
             'same_slot_conflict': same_slot_conflict,
             'daily_count': len(day_orders),
             'max_daily_orders': max_daily,
@@ -679,7 +689,9 @@ def list_complaints(db, user, status_filter='', page=1):
     if user['role'] in ('elder', 'family'):
         clauses.append('c.reporter_id=?')
         args.append(user['id'])
-    if status_filter:
+    if status_filter=='due':
+        clauses.append("c.status<>'resolved' AND c.deadline_at<>'' AND c.deadline_at<=date('now','+8 hours','+1 day')")
+    elif status_filter:
         if status_filter not in COMPLAINT_STATUS:
             raise FeatureError(400, '投诉状态筛选无效。')
         clauses.append('c.status=?')
@@ -687,7 +699,9 @@ def list_complaints(db, user, status_filter='', page=1):
     where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
     total = db.execute(f'SELECT COUNT(*) FROM complaints c{where}', args).fetchone()[0]
     rows = db.execute(f"""
-        SELECT c.*, u.name AS reporter_name,
+        SELECT c.*, (SELECT answer FROM complaint_reply WHERE complaint_id=c.id) AS answer,
+               cast(julianday(c.deadline_at)-julianday(date('now','+8 hours')) AS INTEGER) AS remaining,
+               u.name AS reporter_name,
                COALESCE(NULLIF(o.custom_service_name,''), s.name, '') AS service_name,
                w.name AS worker_name, e.name AS elder_name
         FROM complaints c
@@ -697,7 +711,7 @@ def list_complaints(db, user, status_filter='', page=1):
         LEFT JOIN users w ON w.id=o.worker_id
         LEFT JOIN elders e ON e.id=o.elder_id
         {where}
-        ORDER BY CASE c.status WHEN 'open' THEN 0 WHEN 'investigating' THEN 1 ELSE 2 END, c.id DESC
+        ORDER BY (c.status='resolved'), c.deadline_at='', c.deadline_at, c.id DESC
         LIMIT ? OFFSET ?
     """, (*args, PAGE_SIZE, (page - 1) * PAGE_SIZE)).fetchall()
     items = []
@@ -721,6 +735,22 @@ def update_complaint(db, user, cid, payload):
     handler_name = clean_str(payload, 'handler_name', 40)
     deadline_at = clean_str(payload, 'deadline_at', 20)
     resolution_note = clean_str(payload, 'resolution_note', 600)
+    conflict = db.execute("""SELECT u.name FROM complaints c JOIN orders o ON o.id=c.order_id
+                          JOIN users u ON u.id=o.worker_id WHERE c.id=?""",(cid,)).fetchone()
+    if conflict and conflict[0] in ''.join(handler_name.split()):
+        raise FeatureError(409,'请安排独立承办人，涉事人员需要回避。')
+    if status=='resolved':
+        if not handler_name or not resolution_note:
+            raise FeatureError(400,'办结前请填写承办人和处理结果。')
+        db.execute("DELETE FROM complaint_reply WHERE complaint_id=? AND answer='需要再次回访'",(cid,))
+    if deadline_at:
+        try:
+            if date.fromisoformat(deadline_at).isoformat()!=deadline_at:
+                raise ValueError
+        except ValueError:
+            raise FeatureError(400,'请填写有效日期。')
+    else:
+        deadline_at=(datetime.now(LOCAL_TIME)+timedelta(days=2)).date().isoformat()
     res = db.execute("""
         UPDATE complaints
         SET status=?, handler_name=?, deadline_at=?, resolution_note=?,
@@ -755,7 +785,11 @@ def list_recurring_plans(db, user):
         WHERE {where}
         ORDER BY CASE p.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, p.id DESC
     """, args).fetchall()
-    return {'plans': [dict(r) for r in rows]}
+    plans = [dict(r) for r in rows]
+    for p in plans:
+        p['changes']=dict(db.execute('SELECT original,replacement FROM plan_changes WHERE plan_id=?',(p['id'],)))
+        p['generated']=dict(db.execute("SELECT slot,id FROM orders WHERE plan_id=? AND status NOT IN ('rejected','cancelled')",(p['id'],)))
+    return {'plans':plans}
 
 
 def create_recurring_plan(db, user, payload):
@@ -856,10 +890,17 @@ def generate_recurring_orders(db, user, pid, days_ahead=14):
     start_d = max(date.fromisoformat(plan['start_date']), now.date())
     end_d = min(date.fromisoformat(plan['end_date']), (now + timedelta(days=min(days_ahead, 28))).date())
     created, skipped, conflicts = [], [], []
-    day = start_d
-    while day <= end_d:
+    from care_ops import check_quota
+    changes = dict(db.execute('SELECT original,replacement FROM plan_changes WHERE plan_id=?',(pid,)))
+    day = date.fromisoformat(plan['start_date']) if changes else start_d
+    day = max(day,now.date()-timedelta(days=30))
+    while day <= min(date.fromisoformat(plan['end_date']), now.date()+timedelta(days=30)):
         if day.isoweekday() in weekdays:
             slot = f"{day.isoformat()}T{plan['hour']}"
+            slot = changes.get(slot,slot)
+            if not slot or slot[:10]>end_d.isoformat():
+                day += timedelta(days=1)
+                continue
             scheduled = datetime.strptime(slot, '%Y-%m-%dT%H:%M').replace(tzinfo=LOCAL_TIME)
             if scheduled > now:
                 already_plan = db.execute(
@@ -876,6 +917,12 @@ def generate_recurring_orders(db, user, pid, days_ahead=14):
                     if conflict:
                         conflicts.append({'slot': slot, 'reason': f"该时段已有其他服务单 YL-{conflict['id']:04d}，请人工协调替补时段"})
                     else:
+                        try:
+                            check_quota(db,plan['elder_id'],plan['service_id'],slot)
+                        except FeatureError as exc:
+                            conflicts.append(dict(slot=slot,reason=exc.message))
+                            day+=timedelta(days=1)
+                            continue
                         oid = db.execute("""
                             INSERT INTO orders(
                                 elder_id, requester_id, requester_role, service_id, slot, note,

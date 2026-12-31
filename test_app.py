@@ -86,6 +86,86 @@ class V2WorkflowTests(unittest.TestCase):
             self.assertEqual(status, 200)
         return c
 
+    def test_desktop_booking_rules_and_privacy(self):
+        family, elder = self.client('family'), self.client('elder')
+        admin, worker = self.client('admin'), self.client('worker')
+        self.assertEqual(admin.req('/api/orders/2')[1]['deliverables'][-1]['title'],'告知社区活动')
+        self.assertTrue(family.req('/api/care/availability?elder=3&service=3&day='+future_slot()[:10])[1]['warnings']['14:00'])
+        self.assertEqual(admin.req('/api/orders/2/assign',{'worker_id':3})[0],409)
+        self.assertEqual(admin.req('/api/orders/2/assign',{'worker_id':3,'force_override':True,'note':'本人确认'})[0],200)
+        admin.req('/api/orders/5/approve',{})
+        self.assertEqual(admin.req('/api/orders/5/assign',{'worker_id':3,'force_override':True,'note':'不匹配'})[0],409)
+        self.assertEqual(worker.req('/api/care/report')[0],403)
+        month=future_slot(2)[:7]
+        data=dict(id=1,month=month,status='符合')
+        self.assertEqual(elder.req('/api/care/subsidy',data)[0],403)
+        self.assertEqual(admin.req('/api/care/subsidy',data)[0],200)
+        bills=elder.req('/api/care/report?month='+month)[1]['bills']
+        self.assertEqual(next(b for b in bills if b['id']==1)['grant'],2500)
+        self.assertEqual(elder.req('/api/care/availability?elder=2&service=3&day='+future_slot()[:10])[0],403)
+        worker.req('/api/orders/6')
+        self.assertTrue(any(r['actor']==3 for r in elder.req('/api/care/audit')[1]))
+        self.assertEqual(worker.req('/api/care/audit')[0],403)
+        self.assertEqual(admin.req('/api/care/report')[0],200)
+        self.assertEqual(elder.req('/api/workspace')[1]['visits'][0]['id'],6)
+        self.assertEqual(elder.req('/api/orders/6/arrival',{'visit_code':'639412'})[0],200)
+        self.assertEqual(elder.req('/api/orders/6/arrival',{'visit_code':'639412'})[0],409)
+        self.assertEqual(elder.req('/api/orders/6/elder_decline',{'note':'改天'})[0],200)
+        self.assertIsNone(elder.req('/api/orders/6')[1]['arrival'])
+
+    def test_community_intake_and_followup(self):
+        admin, elder, worker = self.client('admin'), self.client('elder'), self.client('worker')
+        payload = dict(full_name='示例',nickname='示例老人',address='示例楼',zone='示例片区',phone='12345678901')
+        self.assertEqual(worker.req('/api/care/quick',payload)[0],403)
+        st,new = admin.req('/api/care/quick',payload)
+        self.assertEqual(st,200,new)
+        self.assertEqual(admin.req('/api/care/quick',payload)[0],409)
+        self.assertEqual(admin.req('/api/orders',dict(elder_id=new['id'],service_id=1,slot=future_slot()))[0],201)
+        data = dict(category=app.COMPLAINT_CATEGORIES[0],content='回访测试',order_id=5)
+        self.assertEqual(elder.req('/api/complaints',data)[0],404)
+        cid = elder.req('/api/complaints',{**data,'order_id':6})[1]['id']
+        path = '/api/complaints/'+str(cid)
+        update = dict(status='resolved',handler_name='周敏',resolution_note='已回访')
+        self.assertEqual(admin.req(path,update)[0],409)
+        self.assertEqual(admin.req(path,{**update,'handler_name':'林岚'})[0],200)
+        self.assertEqual(elder.req('/api/care/reply',dict(id=cid,answer='需要再次回访'))[0],200)
+        self.assertEqual(admin.req('/api/complaints?status=investigating')[1]['total'],1)
+
+    def test_purchase_cards_and_reassessment(self):
+        worker,elder,family = self.client('worker'),self.client('elder'),self.client('family')
+        path='/api/orders/6/card'
+        card=dict(kind='代买预估',cents=2060,description='测试')
+        self.assertEqual(worker.req(path,card)[0],200)
+        receipt=base64.b64encode((app.BASE/'demo_media'/'lamp.jpg').read_bytes()).decode()
+        actual={**card,'kind':'代买小票','receipt':receipt,'cents':2020}
+        self.assertEqual(worker.req(path,actual)[0],409)
+        self.assertEqual(elder.req(path,{'card_id':1})[0],200)
+        self.assertEqual(worker.req(path,actual)[0],200)
+        self.assertEqual(family.req('/api/orders/6?receipt=2')[1]['image'],receipt)
+        self.assertEqual(family.req(path,{'card_id':2})[0],200)
+        self.assertEqual(elder.req(path,{'card_id':2})[0],409)
+        self.assertEqual(worker.req(path,{**card,'kind':'现场加项'})[0],200)
+        self.assertEqual(elder.req(path,{'card_id':3,'dispute':True})[0],200)
+        self.assertEqual(elder.req(path,{'card_id':3})[0],409)
+        with app.database(self.db_path,write=True) as db:
+            for oid in (4,6):
+                app.ops.record_observation(db,oid,{'flags':['居家隐患']})
+        self.assertEqual(len(family.req('/api/care/alerts')[1]),1)
+        self.assertEqual(self.client('family2').req('/api/care/alerts')[1],[])
+        self.assertEqual(self.client('admin').req('/api/care/follow',dict(id=6,note='已回访'))[0],200)
+        self.assertEqual(family.req('/api/care/alerts')[1][0]['recent'][0]['followup'],'已回访')
+
+    def test_plan_exception_and_free_limit(self):
+        elder=self.client('elder')
+        today=datetime.now(app.LOCAL_TIME)
+        plan=elder.req('/api/plans')[1]['plans'][0]
+        day=next(future_slot(i,11) for i in range(1,8) if str((today+timedelta(days=i)).isoweekday()) in plan['weekdays'])
+        self.assertEqual(elder.req('/api/care/change',dict(id=1,original=day,replacement=''))[0],200)
+        self.assertNotIn(day,[x['slot'] for x in elder.req('/api/plans/1/generate',{})[1]['created']])
+        for hour in (8,9):
+            self.assertEqual(elder.req('/api/orders',dict(service_id=15,slot=future_slot(17,hour)))[0],201)
+        self.assertEqual(elder.req('/api/orders',dict(service_id=15,slot=future_slot(17,10)))[0],409)
+
     def test_elder_adds_multiple_delegates_without_overwriting_permissions(self):
         anonymous = self.client()
         pwd = 'TestPass123!'
@@ -222,7 +302,7 @@ class V2WorkflowTests(unittest.TestCase):
         # Reassigning order #3 immediately invalidates old visit code and issues a new one
         admin = self.client('admin')
         st, reassigned = admin.req('/api/orders/3/reassign', {
-            'worker_id': 4, 'note': '原人员临时调整', 'reassignment_plan': '改由许乐按原时间上门'
+            'worker_id': 4, 'force_override':True,'note': '原人员临时调整', 'reassignment_plan': '改由许乐按原时间上门'
         })
         self.assertEqual(st, 200)
         self.assertNotEqual(reassigned['visit_code'], '482916')
@@ -362,7 +442,12 @@ class V2WorkflowTests(unittest.TestCase):
         self.assertIn('电梯', order['visit_brief']['access_info'])
         self.assertNotIn('identity_number', order['visit_brief'])
 
+        elder = self.client('elder')
         # Worker starts & completes with updated handover note
+        self.assertEqual(worker.req('/api/orders/6/start', {})[0], 409)
+        self.assertEqual(worker.req('/api/orders/6/visit', {})[0], 409)
+        self.assertEqual(elder.req('/api/orders/6/arrival', {'visit_code':'111111'})[0], 409)
+        self.assertEqual(elder.req('/api/orders/6/arrival', {'visit_code':'639412'})[0], 200)
         self.assertEqual(worker.req('/api/orders/6/start', {})[0], 200)
         st, visited = worker.req('/api/orders/6/visit', {
             'outcome': 'completed',
@@ -385,7 +470,7 @@ class V2WorkflowTests(unittest.TestCase):
         # Next worker assigned to elder #1 inherits the updated handover_note!
         admin = self.client('admin')
         self.assertEqual(admin.req('/api/orders/1/approve', {})[0], 200)
-        self.assertEqual(admin.req('/api/orders/1/assign', {'worker_id': 4})[0], 200)
+        self.assertEqual(admin.req('/api/orders/1/assign', {'worker_id': 4,'force_override':True,'note':'已确认偏好调整'})[0], 200)
         worker2 = self.client('worker2')
         st, w2_order = worker2.req('/api/orders/1')
         self.assertEqual(st, 200)
@@ -409,6 +494,10 @@ class V2WorkflowTests(unittest.TestCase):
         worker = self.client('worker')
         elder = self.client('elder')
         admin = self.client('admin')
+        self.assertEqual(worker.req('/api/orders/6/start', {})[0], 409)
+        self.assertEqual(worker.req('/api/orders/6/visit', {})[0], 409)
+        self.assertEqual(elder.req('/api/orders/6/arrival', {'visit_code':'111111'})[0], 409)
+        self.assertEqual(elder.req('/api/orders/6/arrival', {'visit_code':'639412'})[0], 200)
         self.assertEqual(worker.req('/api/orders/6/start', {})[0], 200)
         _, cur = worker.req('/api/orders/6')
         delivs = [

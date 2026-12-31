@@ -1,7 +1,7 @@
 const app = document.querySelector('#app');
 const account = document.querySelector('#account');
 const notice = document.querySelector('#notice');
-const roleLabels = { elder: '老人端', family: '家属端', admin: '社区工作台', worker: '服务人员端' };
+const roleLabels = { elder: '老人端', family: '家属端', admin: '社区管理端', worker: '服务人员端' };
 const eventLabels = {
   create: '提交申请', approve: '审核通过', reject: '审核驳回', assign: '派单',
   reassign: '改派', accept: '接单', decline: '服务人员退单', elder_decline: '老人当日不便退回',
@@ -24,9 +24,9 @@ function elderDisplayName(elder) {
 const option = (value, text) => '<option value="' + html(value) + '">' + html(text) + '</option>';
 const code = id => 'YL-' + String(id).padStart(4, '0');
 const localSlot = value => html(value?.replace('T', ' ') ?? '');
-const recordSlot = value => localSlot(value).replace(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})(?::\d{2})?$/, '$1年$2月$3日 $4');
-const timeStamp = value => value ? html(new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })) : '';
-const statusPill = state => '<span class="pill ' + html(state) + '">' + html(catalog.status[state] || state) + '</span>';
+const recordSlot = localSlot;
+const timeStamp = value => value ? new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value)) : '';
+const statusPill = state => '<span class="pill ' + html(state) + '">' + html((user.role==='worker' && workerStates[state]) || catalog.status[state] || state) + '</span>';
 const lineIcon = shapes => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + shapes + '</svg>';
 
@@ -93,7 +93,7 @@ function login(username = '') {
   const demoNotice = globalThis.elderDemoRequest ? '<p class="muted">点击演示按钮直接进入服务台，可在顶部切换四端，刷新保留本标签页操作。</p>' : '';
   app.innerHTML = '<div class="login-page-wrap"><div class="login-layout"><div class="login-visual" aria-hidden="true"></div>' +
     '<section class="login"><p class="context">长青社区居家养老服务台 v2</p><h1>四端协同登录</h1>' +
-    '<p class="muted">区分老人本人、家属代办、社区调度与服务人员，透明预约与安全履约。</p><form id="login-form">' +
+    '<p class="muted">区分老人本人、家属代办、社区调度与服务人员，透明预约与安全履约。</p><form id="login-form" novalidate>' +
     '<label>账号<input name="username" autocomplete="username" required maxlength="48" value="' + html(username) + '"></label>' +
     '<label>密码<input name="password" type="password" autocomplete="current-password" required maxlength="96"></label>' +
     '<p class="error" role="alert" hidden></p><button class="primary">登录</button></form>' +
@@ -265,7 +265,7 @@ async function openBooking(opener, { service_id, elder_id, custom_service_name =
           '<div class="badge-row"><span class="tag-chip">' + html(selected.coverage_type || '社区服务') + '</span>' +
           '<span class="tag-chip info">' + html(selected.price_hint || '待确认') + '</span>' +
           '<span class="tag-chip">预计 ' + (selected.duration_min || 60) + ' 分钟</span></div>' +
-          '<p><strong>包含事项：</strong>' + html(selected.scope_included || selected.description) + '</p>' +
+          '<p><strong>包含事项：</strong>' + scopeList(selected.scope_included || selected.description) + '</p>' +
           '<p class="muted"><strong>服务边界（不含）：</strong>' + html(selected.scope_excluded || '以社区审核为准') + '</p></div>';
       }
     };
@@ -292,6 +292,7 @@ async function openBooking(opener, { service_id, elder_id, custom_service_name =
       elderSpeech.speak(text);
     };
     updateServiceInfo();
+    mountSlots(form);
   } catch (error) {
     if (dialog.open && dialog.isConnected) content.querySelector('p').textContent = error.message;
   }
@@ -361,10 +362,10 @@ function orderFilterForm(mode, timeLabel) {
     '<input name="date_preset" type="hidden"><div class="calendar-panel" role="dialog" aria-label="选择' + timeLabel + '范围" hidden></div></div>' +
     '<div class="order-filter-selects">' +
     filterSelect('服务项目', 'service_id', [option('', '全部项目'), ...catalogOptions(catalog.services)]) +
-    filterSelect('服务人员安排', 'worker_id', [option('', '全部安排'), option('unassigned', '待安排'), ...catalogOptions(catalog.workers)]) +
+    (user.role==='worker'?'':filterSelect('服务人员安排', 'worker_id', [option('', '全部安排'), option('unassigned', '待安排'), ...catalogOptions(catalog.workers)])) +
     filterSelect('状态', 'status', [option('', '全部状态'), ...(records ? [option('active', '办理中')] : []),
-      ...Object.entries(catalog.status)
-        .filter(([key]) => records || !terminalStatuses.includes(key)).map(([key, label]) => option(key, label))]) +
+      ...Object.entries(user.role==='worker'?workerStates:catalog.status)
+        .filter(([key]) => user.role==='worker'||records || !terminalStatuses.includes(key)).map(([key, label]) => option(key, label))]) +
     '</div></div>' +
     '<div class="order-filter-search"><label>搜索服务单<input name="keyword" maxlength="60" placeholder="输入单号、服务对象或项目"></label>' +
     filterFooter('reset-orders', records ? '搜索' : '筛选') + '</div></form>';
@@ -403,7 +404,7 @@ async function list(mode = orderMode) {
   const state = orderLists[mode];
   const { filters, page: number } = state;
   const previousForm = records ? app.querySelector('[data-view="records"] #filter-form') : null;
-  const params = records ? filters : { ...filters, bucket: 'active' };
+  const params = records || user.role==='worker' ? filters : { ...filters, bucket: 'active' };
   const request = ++viewRequest;
   const data = await queryPage('orders', params, number);
   if (request !== viewRequest) return;
@@ -413,28 +414,28 @@ async function list(mode = orderMode) {
     return list(mode);
   }
   const title = records ? recordsLabel() : user.role === 'worker' ? '我的任务' : '服务办理';
-  const subtitle = records ? (filters.outcome === 'failed' ? '查看未履约的服务单。' : '查看预约进度、来访核验码和服务详情。') :
+  const subtitle = user.role==='worker' ? (records?'核对本人服务时间、履约结果和交接记录。':'查看分配给我的任务，接单后按约定时间上门。') : records ? (filters.outcome === 'failed' ? '查看未履约的服务单。' : '查看预约进度、来访核验码和服务详情。') :
     '查看仍在办理的服务单，高优先级与紧急单自动置顶。';
-  const tools = residentRecords ? '<button class="quiet" data-ui="profile-view">← 返回个人中心</button>' + '<button class="primary" data-ui="services-view">预约服务</button>' :
+  const tools = residentRecords ? profileBack() + '<button class="primary" data-ui="services-view">预约服务</button>' :
     (user.role === 'admin' ? '<button class="primary" data-ui="proxy-view">电话 / 窗口代录</button>' : '');
-  const tabs = [['', '全部办理中'], ...Object.entries(catalog.status).filter(([key]) => !terminalStatuses.includes(key))];
+  const tabs = user.role==='worker' ? [['','全部任务'],...Object.entries(workerStates)] : [['', '全部办理中'], ...Object.entries(catalog.status).filter(([key]) => !terminalStatuses.includes(key))];
   const quick = records ? '' : '<div class="queue-tabs" role="group" aria-label="按状态快速筛选">' +
     tabs.map(([value, label]) => '<button class="quiet" data-ui="quick-status" data-status="' + value +
       '" aria-pressed="' + ((filters.status || '') === value) + '">' + html(label) + '</button>').join('') + '</div>';
   const table = '<div class="scroll order-table"><table><thead><tr><th scope="col">服务单</th><th scope="col">服务对象</th>' +
-    '<th scope="col">' + timeLabel + '</th><th scope="col">状态</th><th scope="col">服务人员 / 核验码</th>' +
+    '<th scope="col">' + timeLabel + '</th><th scope="col">状态</th>' + (user.role==='worker'?'':'<th scope="col">服务人员 / 核验码</th>') + '' +
     '<th scope="col">操作</th></tr></thead><tbody>' +
     (data.orders.length ? data.orders.map(o => '<tr><td><strong>' + html(o.service_name) + '</strong>' +
       (o.priority && o.priority !== 'normal' ? ' <span class="tag-chip warn">' + html(o.priority_label) + '</span>' : '') +
       '<div class="muted row-code">' + code(o.id) + ' · ' + html(o.source_channel_label || '') + '</div></td><td>' +
       html(residentRecords ? elderDisplayName(o) : o.elder_name) +
       '</td><td>' + (residentRecords ? recordSlot(o.slot) : localSlot(o.slot)) + '</td><td>' + statusPill(o.status) +
-      '</td><td>' + html(o.worker_name || '待安排') +
-      (o.visit_code ? '<div class="muted small-meta">核验码：<strong>' + html(o.visit_code) + '</strong></div>' : '') +
+      (user.role==='worker'?'':'</td><td>' + html(o.worker_name || '待安排') +
+      (o.visit_code ? '<div class="muted small-meta">核验码：<strong>' + html(o.visit_code) + '</strong></div>' : '')) +
       '</td><td><div class="order-row-actions">' + orderLink(o, mode) +
       (!records && !isResidentRole(user.role) && serviceChatAvailable(o) ? chatLink(o) : '') + '</div></td></tr>').join('') :
       '<tr><td colspan="6" class="muted">当前没有符合条件的服务单。</td></tr>') + '</tbody></table></div>';
-  const pager = '<div class="pager"><span>第 ' + data.page + ' / ' + data.pages + ' 页 · 共 ' + data.total + ' 条</span><button class="quiet" data-ui="prev" ' +
+  const pager = data.pages<=1 ? '<div class="pager">共 '+data.total+' 条</div>' : '<div class="pager"><span>第 ' + data.page + ' / ' + data.pages + ' 页 · 共 ' + data.total + ' 条</span><button class="quiet" data-ui="prev" ' +
     (number <= 1 ? 'disabled' : '') + '>上一页</button><button class="quiet" data-ui="next" ' +
     (number * data.page_size >= data.total ? 'disabled' : '') + '>下一页</button></div>';
   const focused = previousForm?.contains(document.activeElement) ? document.activeElement : null;
@@ -574,6 +575,7 @@ function actionForm() {
   return '<section class="panel"><h2>' + html(name) + '</h2>' + (prompt ? '<p class="muted">' + html(prompt) + '</p>' : '') +
     '<form id="action-form"><div class="fields">' +
     (worker ? smartDispatchFieldHtml(current) : '') +
+    (action==='arrival'?arrivalFields():'') + (visit?observationFields():'') +
     (visit ? '<label>整体履约结果<select name="outcome" required>' + option('', '请选择') +
       Object.entries(outcomes).map(([k, v]) => option(k, v)).join('') + '</select></label>' + deliverablesEditor +
       '<label class="span">遗留待办事项（选“部分完成”时必填）<input name="pending_items" maxlength="240" placeholder="例如：高处灯罩缺螺丝，需下次带备件补装"></label>' : '') +
@@ -633,7 +635,7 @@ function orderOverview(o, inDialog, message) {
   return '<div class="detail-head"><div><p class="context">服务单 ' + code(o.id) + '</p>' + title + '</div>' + exit + '</div>' +
     '<p>' + statusPill(o.status) + '</p>' +
     (message ? '<p class="detail-confirmation" role="status">' + html(message) + '</p>' : '') +
-    orderStepperHtml(o) + visitCodeCardHtml(o) + transparencySectionHtml(o) +
+    (completedView(o)?resultHeader(o):orderStepperHtml(o) + visitCodeCardHtml(o)) + arrivalSummary(o) + (completedView(o)?'':transparencySectionHtml(o)) +
     '<dl class="detail-data">' +
     [['服务对象', html(o.elder_name) + (o.elder_zone ? '（' + html(o.elder_zone) + '）' : '')],
       serviceTime,
@@ -643,16 +645,18 @@ function orderOverview(o, inDialog, message) {
       ...(o.custom_service_detail ? [['具体需求', html(o.custom_service_detail), true]] : []),
       ...(o.note ? [['申请备注', html(o.note)]] : []),
       ...(o.assessment_basis ? [['评估依据', html(o.assessment_basis)]] : []),
-      ...(o.outcome ? [['履约结果', html(outcomes[o.outcome] || o.outcome)], ['履约记录', html(o.visit_detail)]] : []),
+      ...(o.outcome && !completedView(o) ? [['履约结果', html(outcomes[o.outcome] || o.outcome)], ['履约记录', html(o.visit_detail)]] : []),
       ...(o.confirmed_by_role ? [['确认人身份', o.confirmed_by_role === 'elder' ? '老人本人确认' : '家属代确认']] : [])
     ].map(([k, v, wide]) => '<div' + (wide ? ' class="span order-custom-detail"' : '') + '><dt>' + k + '</dt><dd>' + v + '</dd></div>').join('') + '</dl>' +
     '<div class="order-actions">' +
-    o.actions.map(a => '<button class="' + (a.key === 'elder_decline' ? 'quiet danger-action' : 'primary') + '" data-action="' + html(a.key) + '">' + html(a.label) + '</button>').join('') +
+    o.actions.map(a => '<button class="' + (['elder_decline','reject','cancel','decline'].includes(a.key) ? 'quiet danger-action' : a.key==='reschedule'?'quiet':'primary') + '" data-action="' + html(a.key) + '">' + html(a.label) + '</button>').join('') +
     '<button class="quiet" data-ui="order-inbox" data-oid="' + o.id + '" data-worker-id="' + (o.worker_id ?? '') + '"' + (serviceChatAvailable(o) ? '' : ' disabled') + '>' +
     (user.role === 'worker' ? '联系老人与家属' : '联系服务人员') + '</button>' +
-    (o.can_reopen ? '<button type="button" class="quiet" data-ui="reopen-order">复核重开 / 续办</button>' : '') +
+    (!serviceChatAvailable(o)?'<small class="muted">'+(terminalStatuses.includes(o.status)?'本单无可用服务会话。':'接单后可联系。')+'</small>':'') +
+    (user.role==='admin' && ['phone','window','home_visit'].includes(o.source_channel)?'<button class="quiet" data-care="print">打印受理回执</button>':'') +
+    (!completedView(o) && o.can_reopen ? '<button type="button" class="quiet" data-ui="reopen-order">复核重开 / 续办</button>' : '') +
     (o.can_complain ? '<button type="button" class="quiet danger-action" data-ui="complain-order">独立保密投诉</button>' : '') +
-    (isResidentRole(user.role) && terminalStatuses.includes(o.status) ? '<button class="quiet" data-ui="rebook">再次预约</button>' : '') +
+    (!completedView(o) && isResidentRole(user.role) && terminalStatuses.includes(o.status) ? '<button class="quiet" data-ui="rebook">再次预约</button>' : '') +
     '</div>';
 }
 
@@ -665,7 +669,7 @@ function orderTimeline(o) {
 function detail(dialog = app.querySelector('.order-detail-dialog[open]'), message = '') {
   const o = current;
   const body = '<section class="panel" id="order-overview">' + orderOverview(o, Boolean(dialog), message) + '</section>' +
-    actionForm() + safetyAndToolsHtml(o) + deliverablesSectionHtml(o) + residentReview(o) +
+    actionForm() + cardPanel(o) + (completedView(o)?transparencySectionHtml(o):safetyAndToolsHtml(o)) + deliverablesSectionHtml(o) + (completedView(o)?'':residentReview(o)) +
     '<section class="panel">' + orderTimeline(o) + '</section>';
   if (dialog) { dialog.innerHTML = body; frameCareDialog(dialog); }
   else {
@@ -718,6 +722,7 @@ async function enter() {
   careMode.initForRole(user.role);
   feedbackFilters = {}; feedbackPage = 1;
   detailReturn = 'orders';
+  fromProfile=false; complaintStatus='';
   resetWorkspace();
   renderAccount();
   renderLocalDemoRoles(user);
@@ -737,12 +742,13 @@ document.addEventListener('click', async event => {
   if (!button) return;
   if (button.closest('.service-dialog[aria-busy="true"]')) return;
   try {
+    if(button.matches('[data-ui$="-view"]')) fromProfile = !button.closest('.side-menu') && !!button.closest('[data-view="profile"]');
     if (button.dataset.demo) {
       if (globalThis.elderDemo) { await globalThis.elderDemo.select(button.dataset.demo); return; }
       const form = app.querySelector('#login-form');
       form.elements.username.value = button.dataset.demo;
       form.elements.password.value = 'Demo2027!';
-      form.querySelector('button').focus();
+      form.requestSubmit();
       return;
     }
     if (button.dataset.order) {
@@ -773,11 +779,11 @@ document.addEventListener('click', async event => {
       case 'add-delegate': openNewDelegate(button); break;
       case 'complaint-history': openComplaintHistory(button); break;
       case 'elders-view': await eldersView(); break;
-      case 'complaints-view': await complaintsView(); break;
+      case 'complaints-view': complaintStatus=''; await complaintsView(); break;
       case 'proxy-view': await proxyBookingView(); break;
       case 'plans-view': await recurringPlansView(); break;
       case 'reopen-order': openReopenModal(button, current); break;
-      case 'complain-order': await complaintsView(current?.id || ''); break;
+      case 'complain-order': complaintStatus=''; await complaintsView(current?.id || ''); break;
       case 'phone-feedback': openPhoneFeedbackModal(button, lastUnreviewedOrders); break;
       case 'revoke-consent': {
         await api('elder/consents/' + button.dataset.familyId, { consent_status: 'revoked', can_book: false, can_view_health: false });
@@ -803,6 +809,10 @@ document.addEventListener('click', async event => {
             (res.conflicts.length ? '<ul class="dispatch-warnings">' + res.conflicts.map(c => '<li>' + html(c.slot.replace('T', ' ')) + '：' + html(c.reason) + '</li>').join('') + '</ul>' : '') +
             '</div>';
         }
+        const notice=box?.innerHTML;
+        await recurringPlansView();
+        const updated=app.querySelector('[data-plan-out="'+pid+'"]');
+        if(updated&&notice)updated.innerHTML=notice;
         toast(msg);
         break;
       }
@@ -813,6 +823,7 @@ document.addEventListener('click', async event => {
         break;
       }
       case 'back': await returnToOrigin(); break;
+      case 'report-view': await reportView(); break;
       case 'dashboard-view': await dashboard(); break;
       case 'services-view': servicesView(); break;
       case 'book-service': await openBooking(button, { service_id: Number(button.dataset.service) }); break;
@@ -984,6 +995,7 @@ app.addEventListener('submit', async event => {
         elder_id: Number(fields.elder_id),
         service_id: Number(fields.service_id),
         slot: fields.date + 'T' + fields.hour,
+        custom_service_name:fields.custom_service_name,
         source_channel: fields.source_channel,
         priority: fields.priority,
         offline_ref: fields.offline_ref,
@@ -1010,6 +1022,11 @@ app.addEventListener('submit', async event => {
       toast('周期服务计划已创建。');
     }
     if (form.id === 'login-form' || form.id === 'switch-form') {
+      if (form.id==='login-form' && (!fields.username.trim() || !fields.password)) {
+        showError(form,!fields.username.trim()?'请输入账号。':'请输入密码。');
+        form.elements[!fields.username.trim()?'username':'password'].focus();
+        return;
+      }
       user = await api('login', fields);
       dialog?.close();
       await enter();
@@ -1097,8 +1114,14 @@ app.addEventListener('submit', async event => {
       const body = { ...fields };
       if (body.worker_id) body.worker_id = Number(body.worker_id);
       if (body.force_override) body.force_override = true;
+      const candidate=current.dispatch_candidates?.find(c=>c.id===body.worker_id);
+      if(candidate?.override_required){
+        if(!body.force_override || !body.note?.trim())throw new Error('请先与老人协调，勾选确认并填写原因。');
+        if(!confirm(candidate.warnings.join('，')+'。确认已经协调，继续派单？'))return;
+      }
       if (action === 'reschedule') body.slot = body.date + 'T' + body.hour;
       if (action === 'visit') {
+        body.flags = new FormData(form).getAll('flags');
         const rows = [...form.querySelectorAll('[data-deliv-id]')];
         if (rows.length) {
           body.deliverables = rows.map(row => ({

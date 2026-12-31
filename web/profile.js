@@ -1,5 +1,5 @@
 function profileNavigation(active) {
-  if (isResidentRole(user.role)) return active === 'profile' ? '' : '<div class="family-return"><button class="quiet" data-ui="profile-view">← 返回个人中心</button></div>';
+  if (isResidentRole(user.role)) return active==='profile'?'':profileBack();
   const tabs = [
     ['profile', '个人资料', 'profile-view'],
     ...(user.role === 'family' ? [['elders', '家人档案与授权', 'elders-view']] : []),
@@ -30,8 +30,8 @@ function profileSummary(profile) {
     ['性别', profile.gender],
     ['年龄', profile.age == null ? '' : profile.age + ' 岁'],
     ['账号', profile.username],
-    ['电话号码', profile.phone],
-    ['邮箱', profile.email],
+    ['电话号码', formatPhone(profile.phone)],
+    ...(profile.role==='elder'?[]:[['邮箱',profile.email]]),
     ...(profile.role === 'family' ? [
       ['身份证号', maskIdentity(profile.identity_number)], ['居住地', profile.residence], ['婚姻状况', profile.marital_status]
     ] : []),
@@ -98,9 +98,9 @@ function openProfileEditor(profile, opener) {
       profileField('账号', 'username', profile.username, 48, 'text', 'username', true) +
       profileField('电话号码', 'phone', profile.phone, 24, 'tel', 'tel') +
       profileField('邮箱', 'email', profile.email, 120, 'email', 'email') +
-      (profile.role === 'family' ? profileField('身份证号', 'identity_number', profile.identity_number, 18, 'text', 'off') +
+      (profile.role === 'family' ? '<details class="extra-profile"><summary>按需补录家属认证资料</summary>'+profileField('身份证号', 'identity_number', profile.identity_number, 18, 'text', 'off') +
         profileField('居住地', 'residence', profile.residence, 160, 'text', 'street-address') +
-        '<label>婚姻状况<select name="marital_status">' + ['', ...new Set([...familyMaritalStatuses, profile.marital_status].filter(Boolean))].map(v => option(v, v || '请选择')).join('') + '</select></label>' : '') +
+        '<label>婚姻状况<select name="marital_status">' + ['', ...new Set([...familyMaritalStatuses, profile.marital_status].filter(Boolean))].map(v => option(v, v || '请选择')).join('') + '</select></label></details>' : '') +
       (profile.role === 'elder' ? profileField('居住服务地址', 'address', profile.address, 160, 'text', 'street-address', true) +
         profileField('所属片区', 'zone', profile.zone || '长青片区', 40, 'text', 'off') : '')
   });
@@ -151,6 +151,9 @@ function profileFrame(active, body) {
       '<circle cx="12" cy="12" r="3"/><path d="m10 2-.5 2.5-2 .9L5 4.5 2.5 7l1 2.4-.9 2L.5 12v3l2.4.5.9 2-1 2.4L5 22l2.5-1 2 .9.5 2h4l.5-2 2-.9 2.5 1 2.2-2.1-1-2.4.9-2 2.4-.5v-3l-2.4-.6-.9-2 1-2.4L19 4.5l-2.5.9-2-.9L14 2z" transform="translate(1 0) scale(.92)"/>') + '</button>';
   workspaceFrame(active === 'elders' ? 'elders' : 'profile', '个人中心', '', profileNavigation(active) + body, '', gear);
   const settings = app.querySelector('#profile-settings');
+  settings.insertAdjacentText('beforeend','账号与密码设置');
+  settings.setAttribute('aria-label','账号与密码设置');
+  if(isResidentRole(user.role))settings.insertAdjacentHTML('afterend','<button type="button" class="quiet" data-care="audit">安全卡查看记录</button>');
   settings.onclick = () => openAccountSettings(settings);
 }
 
@@ -281,12 +284,14 @@ function elderEditor(opener, elder = {}) {
       profileField('联系电话', 'phone', elder.phone, 24, 'tel', 'off') +
       profileField('服务地址', 'address', elder.address, 160, 'text', 'off', true) +
       profileField('所属片区', 'zone', elder.zone || '长青片区', 40, 'text', 'off') +
+      '<details class="span extra-profile"><summary>按需补录个人资料（选填）</summary>' +
       profileField('身份证号', 'identity_number', elder.identity_number, 24, 'text', 'off') +
       profileField('原单位', 'former_employer', elder.former_employer, 120, 'text', 'off') +
       profileField('婚姻状况', 'marital_status', elder.marital_status, 30, 'text', 'off') +
       profileField('子女所在地', 'children_location', elder.children_location, 120, 'text', 'off') +
       '<label class="span">身体状况<textarea name="health_status" rows="2" maxlength="500">' + html(elder.health_status) + '</textarea></label>' +
       '<label class="span">其他私密备注（护工不可见）<textarea name="notes" rows="2" maxlength="500">' + html(elder.notes) + '</textarea></label>' +
+      '</details>' + preferenceFields(brief) +
       '<div class="span"><h3 class="sub-heading">最小必要入户安全卡（仅接单护工上门期间可见）</h3></div>' +
       profileField('门禁与门铃说明', 'access_info', brief.access_info, 240, 'text', 'off') +
       profileField('行动能力说明', 'mobility_level', brief.mobility_level, 160, 'text', 'off') +
@@ -333,7 +338,7 @@ async function openElderDetails(elder, opener) {
     '<div class="elder-dialog-body">' + elderDetailsSection('基本资料', [
       ['称呼', elder.name], ['与您的关系', elder.relationship], ['性别', elder.gender],
       ['年龄', elder.age == null ? '' : elder.age + ' 岁'], ['所属片区', elder.zone],
-      ['联系电话', elder.phone], ['服务地址', elder.address, true]
+      ['联系电话', formatPhone(elder.phone)], ['服务地址', elder.address, true]
     ]) + '<div class="elder-detail-extra" aria-busy="true">' +
     '<p class="muted" role="status">正在加载详细资料…</p></div></div>';
   dialog.querySelector('[data-elder-close]').onclick = () => dialog.close();
@@ -366,6 +371,7 @@ async function openElderDetails(elder, opener) {
     ]) + (brief ? elderDetailsSection('最小必要入户安全卡', [
       ['门禁与入户', brief.access_info, true], ['行动能力', brief.mobility_level],
       ['沟通偏好', brief.communication_pref], ['性别偏好', brief.preferred_worker_gender || '无'],
+      ['勿扰时间',brief.quiet_from?brief.quiet_from+' 至 '+brief.quiet_to:'无'],['紧急联系人',brief.emergency],
       ['环境风险', brief.safety_risks, true], ['交接摘要', brief.handover_note, true]
     ]) : '');
     const edit = dialog.querySelector('[data-edit-elder]');

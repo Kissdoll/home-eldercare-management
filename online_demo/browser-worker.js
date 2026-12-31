@@ -2,7 +2,7 @@ const runtime = new URL('./runtime/', self.location.href);
 importScripts(new URL('pyodide.js', runtime).href);
 
 const inputs = [
-  'app.py', 'order_chat.py', 'v2_features.py', 'migration.py', 'seed_complaint_examples.py', 'browser_api.py', 'schema.sql', 'seed.sql',
+  'app.py', 'care_ops.py', 'order_chat.py', 'v2_features.py', 'migration.py', 'seed_complaint_examples.py', 'browser_api.py', 'schema.sql', 'seed.sql',
   'feedback.sql', 'chat.sql', 'profile.sql', 'service_catalog.sql', 'v2_extensions.sql',
 ];
 const demoFile = '/demo-data/eldercare.sqlite3';
@@ -89,7 +89,7 @@ async function start(tab) {
     const response = api.request(method, path, body);
     try {
       const [status, type, payload] = response.toJs({create_proxies: false});
-      if (method === 'POST' && status < 400) await save();
+      if ((method === 'POST' || /^\/api\/(?:orders\/\d+|profile\/elders\/\d+)$/.test(path)) && status < 400) await save();
       self.postMessage({id, status, type, payload});
     } finally {
       response.destroy();
