@@ -5,7 +5,7 @@ const roleLabels = { elder: '老人端', family: '家属端', admin: '社区管�
 const eventLabels = {
   create: '提交申请', approve: '审核通过', reject: '审核驳回', assign: '派单',
   reassign: '改派', accept: '接单', decline: '服务人员退单', elder_decline: '老人当日不便退回',
-  start: '开始服务', visit: '提交履约记录', confirm: '确认完成',
+  expire: '超时未履约', start: '开始服务', visit: '提交履约记录', confirm: '确认完成',
   cancel: '取消申请', reschedule: '调整预约时间', reopen: '复核重开续办'
 };
 const outcomes = { completed: '全部完成', partial: '部分完成（留有待办）', failed: '未完成服务' };
@@ -13,6 +13,7 @@ let user, catalog, current, action, noticeTimer;
 let feedbackFilters = {}, feedbackPage = 1, detailReturn = 'orders';
 let closeCalendar = () => {};
 let viewRequest = 0;
+let visitDeadlineTimer;
 let stopOrderChat = () => {};
 const html = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function elderDisplayName(elder) {
@@ -26,7 +27,7 @@ const code = id => 'YL-' + String(id).padStart(4, '0');
 const localSlot = value => html(value?.replace('T', ' ') ?? '');
 const recordSlot = localSlot;
 const timeStamp = value => value ? new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value)) : '';
-const statusPill = state => '<span class="pill ' + html(state) + '">' + html((user.role==='worker' && workerStates[state]) || catalog.status[state] || state) + '</span>';
+const statusPill = (state, outcome) => '<span class="pill ' + html(state) + '">' + html(outcome === 'failed' ? '未履约' : (user.role==='worker' && workerStates[state]) || catalog.status[state] || state) + '</span>';
 const lineIcon = shapes => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + shapes + '</svg>';
 
@@ -96,8 +97,9 @@ function login(username = '') {
     '<p class="muted">区分老人本人、家属代办、社区调度与服务人员，透明预约与安全履约。</p><form id="login-form" novalidate>' +
     '<label>账号<input name="username" autocomplete="username" required maxlength="48" value="' + html(username) + '"></label>' +
     '<label>密码<input name="password" type="password" autocomplete="current-password" required maxlength="96"></label>' +
-    '<p class="error" role="alert" hidden></p><button class="primary">登录</button></form>' +
-    '<div class="login-account-actions"><button type="button" class="text-button" data-ui="register" aria-haspopup="dialog">注册老人/家属账号</button>' +
+    '<p class="error" role="alert" hidden></p><div class="login-submit-row"><button type="submit" class="primary">登录</button>' +
+    '<button type="button" class="quiet" data-ui="register" aria-haspopup="dialog">注册</button></div></form>' +
+    '<div class="login-account-actions">' +
     '<button type="button" class="text-button" data-ui="forgot-password" aria-haspopup="dialog">忘记密码</button></div>' +
     '<div class="demo-buttons">' +
     '<button class="quiet" data-demo="elder">老人演示（陈秀兰）</button>' +
@@ -120,28 +122,23 @@ function openLoginAccountDialog(opener, register) {
     48, 'text', 'username', true);
   if (register) {
     const form = openProfileDialog(opener, {
-      title: '注册账号（老人本人 / 家属）', formId: 'register-form', confirm: '完成注册',
+      title: '注册账号', formId: 'register-form', confirm: '完成注册',
       description: '密码至少 8 个字符。注册成功后请妥善保存密码恢复码。',
       fields: '<label>注册身份<select name="role" required>' +
-        option('elder', '我是老人本人（开启大字关怀与授权掌控）') +
-        option('family', '我是家属/代办人（替家人预约与协同）') + '</select></label>' +
+        option('user', '用户') + option('worker', '服务人员') + '</select></label>' +
         profileField('姓名', 'name', '', 40, 'text', 'name', true) + username +
         profileField('联系电话（选填）', 'phone', '', 24, 'tel', 'tel') +
-        '<div data-elder-reg-fields>' +
+        '<fieldset data-user-reg-fields><legend>用户身份识别</legend>' +
+        '<label>年龄<input name="age" type="number" min="0" max="150" step="1" required></label>' +
+        '<label>身份证正面照片<input name="id_photo" type="file" accept="image/jpeg,image/png,image/webp" required></label>' +
+        '<p class="hint">照片在此浏览器内识别。演示请使用虚构证件照片。</p>' +
+        '<p data-identity-result role="status"></p><input type="hidden" name="birth_date"></fieldset>' +
+        '<fieldset data-elder-reg-fields><legend>上门服务地址</legend>' +
         profileField('居住服务地址（老人必填）', 'address', '', 160, 'text', 'street-address', true) +
-        profileField('所在片区', 'zone', '长青片区', 40, 'text', 'off') + '</div>' +
+        profileField('所在片区', 'zone', '长青片区', 40, 'text', 'off') + '</fieldset>' +
         newPasswordFields
     });
-    const roleSel = form.elements.role;
-    const elderBox = form.querySelector('[data-elder-reg-fields]');
-    const addrInput = form.elements.address;
-    const syncRole = () => {
-      const isElder = roleSel.value === 'elder';
-      elderBox.hidden = !isElder;
-      addrInput.required = isElder;
-    };
-    roleSel.addEventListener('change', syncRole);
-    syncRole();
+    mountRegistrationIdentity(form);
   } else {
     openProfileDialog(opener, {
       title: '忘记密码', formId: 'reset-password-form', confirm: '重置密码',
@@ -226,9 +223,9 @@ function serviceDialog(opener, className) {
 
 const closeServiceDialogButton = '<button type="button" class="care-layer-close" aria-label="关闭" title="关闭" data-ui="close-service-dialog" data-dialog-cancel autofocus>×</button>';
 
-async function openBooking(opener, { service_id, elder_id, custom_service_name = '', custom_service_detail = '' }) {
+async function openBooking(opener, { service_id, elder_id, custom_service_name = '', custom_service_detail = '', previousOrder = null }) {
   const dialog = serviceDialog(opener, 'booking-dialog');
-  dialog.innerHTML = '<header class="detail-head"><h2 id="booking-dialog-title">新的服务申请</h2>' +
+  dialog.innerHTML = '<header class="detail-head"><h2 id="booking-dialog-title">' + (previousOrder ? '修改未履约服务单' : '新的服务申请') + '</h2>' +
     closeServiceDialogButton + '</header><div class="booking-content"><p class="muted" role="status">正在加载…</p></div>';
   showCareDialog(dialog);
   const content = dialog.querySelector('.booking-content');
@@ -248,6 +245,12 @@ async function openBooking(opener, { service_id, elder_id, custom_service_name =
     }
     content.innerHTML = formCreate(elders);
     const form = content.querySelector('form');
+    if (previousOrder) {
+      form.dataset.previousOrder = previousOrder.id;
+      form.prepend(Object.assign(document.createElement('p'), {
+        className:'hint', textContent:'原服务单保留在预约记录，可继续投诉。本次修改会提交一张新的预约单。'
+      }));
+    }
     const fields = form.elements;
     const custom = form.querySelector('.custom-service-fields');
     const requiredNote = form.querySelector('[data-note-required]');
@@ -269,7 +272,7 @@ async function openBooking(opener, { service_id, elder_id, custom_service_name =
           '<p class="muted"><strong>服务边界（不含）：</strong>' + html(selected.scope_excluded || '以社区审核为准') + '</p></div>';
       }
     };
-    const draft = bookingDraft.load();
+    const draft = previousOrder ? { note: previousOrder.note } : bookingDraft.load();
     fields.service_id.value = String(service_id || draft?.service_id || catalog.services[0].id);
     if (user.role === 'family') {
       const targetElder = elder_id || draft?.elder_id;
@@ -282,7 +285,7 @@ async function openBooking(opener, { service_id, elder_id, custom_service_name =
     fields.custom_service_detail.value = custom_service_detail || draft?.custom_service_detail || '';
     fields.service_id.addEventListener('change', updateServiceInfo);
     form.addEventListener('input', () => {
-      bookingDraft.save(Object.fromEntries(new FormData(form)));
+      if (!previousOrder) bookingDraft.save(Object.fromEntries(new FormData(form)));
     });
     form.querySelector('#booking-speak-preview').onclick = () => {
       const selected = catalog.services.find(s => s.id === Number(fields.service_id.value));
@@ -363,7 +366,7 @@ function orderFilterForm(mode, timeLabel) {
     '<div class="order-filter-selects">' +
     filterSelect('服务项目', 'service_id', [option('', '全部项目'), ...catalogOptions(catalog.services)]) +
     (user.role==='worker'?'':filterSelect('服务人员安排', 'worker_id', [option('', '全部安排'), option('unassigned', '待安排'), ...catalogOptions(catalog.workers)])) +
-    filterSelect('状态', 'status', [option('', '全部状态'), ...(records ? [option('active', '办理中')] : []),
+    filterSelect('状态', 'status', [option('', '全部状态'), ...(records ? [option('active', '办理中'), option('unfulfilled','未履约')] : []),
       ...Object.entries(user.role==='worker'?workerStates:catalog.status)
         .filter(([key]) => user.role==='worker'||records || !terminalStatuses.includes(key)).map(([key, label]) => option(key, label))]) +
     '</div></div>' +
@@ -429,7 +432,7 @@ async function list(mode = orderMode) {
       (o.priority && o.priority !== 'normal' ? ' <span class="tag-chip warn">' + html(o.priority_label) + '</span>' : '') +
       '<div class="muted row-code">' + code(o.id) + ' · ' + html(o.source_channel_label || '') + '</div></td><td>' +
       html(residentRecords ? elderDisplayName(o) : o.elder_name) +
-      '</td><td>' + (residentRecords ? recordSlot(o.slot) : localSlot(o.slot)) + '</td><td>' + statusPill(o.status) +
+      '</td><td>' + (residentRecords ? recordSlot(o.slot) : localSlot(o.slot)) + '</td><td>' + statusPill(o.status, o.outcome) +
       (user.role==='worker'?'':'</td><td>' + html(o.worker_name || '待安排') +
       (o.visit_code ? '<div class="muted small-meta">核验码：<strong>' + html(o.visit_code) + '</strong></div>' : '')) +
       '</td><td><div class="order-row-actions">' + orderLink(o, mode) +
@@ -451,6 +454,7 @@ async function list(mode = orderMode) {
   if (records) form.addEventListener('change', event => {
     if (event.target.matches('select')) apply();
   });
+  refreshAtVisitDeadline(data.orders, () => list(mode));
   if (focused?.name) form.elements[focused.name]?.focus({ preventScroll: true });
   else if (focused?.matches('.calendar-trigger')) calendar.querySelector('.calendar-trigger').focus({ preventScroll: true });
 }
@@ -624,6 +628,52 @@ function chatPanel({ contact, subtitle, orderId, area }) {
     '</div></div></form></div><p class="chat-status" role="status"></p></section>';
 }
 
+function openElderDecline(button, order) {
+  const parentDialog = button.closest('.order-detail-dialog');
+  const form = openProfileDialog(button, {
+    title:'今日不便上门',
+    description:'提交后将撤回本次上门安排，由社区重新安排。',
+    formId:'elder-decline-form',
+    confirm:'确认今日不便',
+    fields:'<label>不便说明<textarea name="note" required rows="3" maxlength="240"></textarea></label>' +
+      '<label>希望调整的时间或安排（选填）<input name="reassignment_plan" maxlength="200"></label>' +
+      '<div class="form-actions"><button type="button" class="quiet" data-decline-cancel>取消</button></div>'
+  });
+  const popup = form.closest('dialog');
+  form.querySelector('[data-decline-cancel]').onclick = () => popup.close();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    const submit = form.querySelector('[type="submit"]');
+    if (submit.disabled) return;
+    const fields = Object.fromEntries(new FormData(form));
+    const buttons = popup.querySelectorAll('button');
+    buttons.forEach(button => button.disabled = true);
+    try {
+      const updated = await api('orders/' + order.id + '/elder_decline', fields);
+      popup.close();
+      current = updated;
+      action = null;
+      detail(parentDialog, '已登记今日不便，等待社区重新安排。');
+    } catch (err) {
+      showError(form, err.message);
+    } finally {
+      buttons.forEach(button => button.disabled = false);
+    }
+  };
+}
+
+function refreshAtVisitDeadline(orders, refresh) {
+  clearTimeout(visitDeadlineTimer);
+  const deadline = Math.min(...orders.filter(o => o.visit_code).map(o =>
+    new Date(o.slot + '+08:00').getTime() + 3600000));
+  if (!Number.isFinite(deadline)) return;
+  const ticket = viewRequest;
+  visitDeadlineTimer = setTimeout(() => {
+    if (ticket === viewRequest) refresh().catch(error => toast(error.message));
+  }, Math.min(2147483647, Math.max(50, deadline - Date.now() + 250)));
+}
+
 function orderOverview(o, inDialog, message) {
   const serviceTime = isResidentRole(user.role) && detailReturn === "records" ? ["服务时间", recordSlot(o.slot)] : ["预约时段", localSlot(o.slot)];
   const title = inDialog ? '<h2 id="order-detail-dialog-title">' + html(o.service_name) + '</h2>' : '<h1>' + html(o.service_name) + '</h1>';
@@ -633,7 +683,7 @@ function orderOverview(o, inDialog, message) {
       schedule: '返回日程排班', dashboard: '返回工作台', proxy: '返回代录页', plans: '返回周期计划'
     })[detailReturn] || '返回服务列表') + '</button>';
   return '<div class="detail-head"><div><p class="context">服务单 ' + code(o.id) + '</p>' + title + '</div>' + exit + '</div>' +
-    '<p>' + statusPill(o.status) + '</p>' +
+    '<p>' + statusPill(o.status, o.outcome) + '</p>' +
     (message ? '<p class="detail-confirmation" role="status">' + html(message) + '</p>' : '') +
     (completedView(o)?resultHeader(o):orderStepperHtml(o) + visitCodeCardHtml(o)) + arrivalSummary(o) + (completedView(o)?'':transparencySectionHtml(o)) +
     '<dl class="detail-data">' +
@@ -654,14 +704,15 @@ function orderOverview(o, inDialog, message) {
     (user.role === 'worker' ? '联系老人与家属' : '联系服务人员') + '</button>' +
     (!serviceChatAvailable(o)?'<small class="muted">'+(terminalStatuses.includes(o.status)?'本单无可用服务会话。':'接单后可联系。')+'</small>':'') +
     (user.role==='admin' && ['phone','window','home_visit'].includes(o.source_channel)?'<button class="quiet" data-care="print">打印受理回执</button>':'') +
-    (!completedView(o) && o.can_reopen ? '<button type="button" class="quiet" data-ui="reopen-order">复核重开 / 续办</button>' : '') +
+    (o.can_edit_unfulfilled ? '<button class="primary" data-ui="edit-unfulfilled" aria-haspopup="dialog">修改服务单</button>' : '') +
+    (!o.can_edit_unfulfilled && !completedView(o) && o.can_reopen ? '<button type="button" class="quiet" data-ui="reopen-order">复核重开 / 续办</button>' : '') +
     (o.can_complain ? '<button type="button" class="quiet danger-action" data-ui="complain-order">独立保密投诉</button>' : '') +
     (!completedView(o) && isResidentRole(user.role) && terminalStatuses.includes(o.status) ? '<button class="quiet" data-ui="rebook">再次预约</button>' : '') +
     '</div>';
 }
 
 function orderTimeline(o) {
-  return '<h2>处理记录</h2><ul class="timeline">' + o.events.map(e => '<li><strong>' +
+  return '<h2>处理记录</h2><ul class="timeline">' + [...o.events].reverse().sort((a,b) => a.happened_at.localeCompare(b.happened_at)).map(e => '<li><strong>' +
     html(eventLabels[e.action] || e.action) + '</strong> <small>' + html(e.actor_name) + ' · ' + timeStamp(e.happened_at) +
     '</small>' + (e.note ? '<p>' + html(e.note) + '</p>' : '') + '</li>').join('') + '</ul>';
 }
@@ -676,6 +727,15 @@ function detail(dialog = app.querySelector('.order-detail-dialog[open]'), messag
     stopOrderChat();
     workspaceFrame(detailReturn, '', '', body);
   }
+  refreshAtVisitDeadline([o], async () => {
+    const ticket = viewRequest;
+    const updated = await api('orders/' + o.id);
+    if (ticket !== viewRequest || current?.id !== o.id || (dialog && !dialog.open)) return;
+    if (app.querySelector('dialog[open]:not(.order-detail-dialog)')) return;
+    current = updated;
+    action = null;
+    detail(dialog);
+  });
 }
 
 async function openOrderDialog(opener) {
@@ -742,6 +802,7 @@ document.addEventListener('click', async event => {
   if (!button) return;
   if (button.closest('.service-dialog[aria-busy="true"]')) return;
   try {
+    if (button.matches('[data-ui$="-view"], [data-ui="support-orders"]')) inboxOrderReturn = null;
     if(button.matches('[data-ui$="-view"]')) fromProfile = !button.closest('.side-menu') && !!button.closest('[data-view="profile"]');
     if (button.dataset.demo) {
       if (globalThis.elderDemo) { await globalThis.elderDemo.select(button.dataset.demo); return; }
@@ -765,6 +826,10 @@ document.addEventListener('click', async event => {
       return;
     }
     if (button.dataset.action) {
+      if (button.dataset.action === 'elder_decline') {
+        openElderDecline(button, current);
+        return;
+      }
       action = button.dataset.action; detail();
       document.querySelector('#action-form')?.querySelector('input,select,textarea')?.focus();
       return;
@@ -782,6 +847,7 @@ document.addEventListener('click', async event => {
       case 'complaints-view': complaintStatus=''; await complaintsView(); break;
       case 'proxy-view': await proxyBookingView(); break;
       case 'plans-view': await recurringPlansView(); break;
+      case 'edit-unfulfilled': await openBooking(button, { ...current, previousOrder: current }); break;
       case 'reopen-order': openReopenModal(button, current); break;
       case 'complain-order': complaintStatus=''; await complaintsView(current?.id || ''); break;
       case 'phone-feedback': openPhoneFeedbackModal(button, lastUnreviewedOrders); break;
@@ -869,6 +935,19 @@ document.addEventListener('click', async event => {
         inboxArea = button.dataset.ui === 'inbox-view' ? 'inbox' : 'support';
         inboxFilters = {}; inboxPage = 1; inboxSelection = null; await inboxView(); break;
       case 'support-view': await supportView(); break;
+      case 'return-contact-order': {
+        const destination = inboxOrderReturn;
+        if (!destination) break;
+        const request = ++viewRequest;
+        const order = await api('orders/' + destination.oid);
+        if (request !== viewRequest) break;
+        inboxOrderReturn = null;
+        current = order;
+        action = null;
+        detailReturn = destination.origin;
+        detail(null);
+        break;
+      }
       case 'order-inbox': {
         const area = user.role === 'admin' ? 'support' : 'inbox';
         const oid = Number(button.dataset.oid);
@@ -879,6 +958,7 @@ document.addEventListener('click', async event => {
           orderDialog.close();
           break;
         }
+        inboxOrderReturn = button.closest('#order-overview') && !orderDialog ? { oid, origin: detailReturn } : null;
         inboxArea = area;
         await inboxView(oid, key);
         break;
@@ -1032,8 +1112,10 @@ app.addEventListener('submit', async event => {
       await enter();
     }
     if (form.id === 'register-form') {
-      const recovery = await api('register', fields);
-      showRecoveryCode(dialog, '注册成功', recovery);
+      const { id_photo, age, ...signup } = fields;
+      if (signup.role === 'user') signup.age = Number(age);
+      const recovery = await api('register', signup);
+      showRecoveryCode(dialog, roleLabels[recovery.role] + '账号注册成功', recovery);
     }
     if (form.id === 'reset-password-form') {
       const recovery = await api('password/reset', fields);
@@ -1100,8 +1182,10 @@ app.addEventListener('submit', async event => {
         custom_service_detail: fields.custom_service_detail,
       };
       if (user.role === 'family') payload.elder_id = Number(fields.elder_id);
-      const order = await api('orders', payload);
-      bookingDraft.clear();
+      const original = form.dataset.previousOrder;
+      const order = await api(original ? 'orders/' + original + '/reopen' : 'orders',
+        original ? { ...payload, edit:true } : payload);
+      if (!original) bookingDraft.clear();
       if (form.isConnected) {
         dialog.close();
         current = order; action = null;

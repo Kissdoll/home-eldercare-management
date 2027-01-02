@@ -3,6 +3,7 @@ const orderLists = {
   orders: { filters: {}, page: 1 }, records: { filters: {}, page: 1 }
 };
 let inboxFilters = {}, inboxPage = 1, inboxSelection = null, inboxArea = 'inbox';
+let inboxOrderReturn = null;
 let scheduleDay = '', scheduleWorker = '';
 
 const terminalStatuses = ['closed', 'rejected', 'cancelled'];
@@ -15,6 +16,7 @@ function resetWorkspace() {
     state.page = 1;
   }
   inboxFilters = {}; inboxPage = 1; inboxSelection = null; inboxArea = 'inbox';
+  inboxOrderReturn = null;
   scheduleDay = ''; scheduleWorker = '';
 }
 
@@ -170,7 +172,7 @@ function queueItems(items, from, empty = '当前暂无待处理的服务单。')
     '</strong><span>' +
     code(o.id) + ' · ' + html(o.elder_name) + (o.worker_name ? ' · ' + html(o.worker_name) : '') +
     (o.visit_code ? ' · 核验码 ' + html(o.visit_code) : '') +
-    '</span></div>' + statusPill(o.status) + orderLink(o, from) + '</li>').join('') + '</ul>' :
+    '</span></div>' + statusPill(o.status, o.outcome) + orderLink(o, from) + '</li>').join('') + '</ul>' :
     '<p class="workspace-empty">' + html(empty) + '</p>';
 }
 
@@ -261,6 +263,7 @@ async function dashboard() {
     actions.map(([title, desc, view]) =>
       '<button class="shortcut" data-ui="' + view + '"><strong>' + title + '</strong><span>' + desc +
       '</span></button>').join('') + '</section></div>', primaryBtn);
+  refreshAtVisitDeadline([...data.queue, ...(data.visits || [])], dashboard);
 }
 
 function servicesView() {
@@ -402,7 +405,8 @@ async function inboxView(orderId, key) {
     '<p class="error" hidden role="alert"></p></form><div class="inbox-results"></div>' +
     '<div class="inbox-pagination"><button class="quiet" data-ui="inbox-prev" aria-label="上一页对话">‹</button><span></span>' +
     '<button class="quiet" data-ui="inbox-next" aria-label="下一页对话">›</button></div></section>' +
-    '<div class="inbox-conversation"></div></div>');
+    '<div class="inbox-conversation"></div></div>',
+    inboxOrderReturn ? '<button class="quiet" data-ui="return-contact-order">← 返回服务单详情</button>' : '');
   renderInboxRows(data);
   const parent = rootInbox();
   const refreshRows = watchChatList(parent, request, () => queryPage(path, inboxFilters, inboxPage), renderInboxRows);
@@ -551,7 +555,7 @@ async function dailySchedule() {
     if(hideFree&&!slot.length)return '';
     return '<li class="schedule-slot"><time>' + hour + '</time><div>' +
       (slot.length ? slot.map(o => '<div class="schedule-appointment"><div><strong>' + html(o.service_name) + '</strong><span>' +
-        code(o.id) + ' · ' + html(o.elder_name) + '（' + html(o.elder_zone || '') + '）· ' + html(o.worker_name) + '</span></div>' + statusPill(o.status) +
+        code(o.id) + ' · ' + html(o.elder_name) + '（' + html(o.elder_zone || '') + '）· ' + html(o.worker_name) + '</span></div>' + statusPill(o.status, o.outcome) +
         orderLink(o, 'schedule') + '</div>').join('') : '<span class="muted">暂无安排</span>') + '</div></li>';
   }).join('');
   const description = user.role === 'admin' ? '按预约日期查看片区排班。待审核或待派单的服务可从待安排列表进入智能派单。'

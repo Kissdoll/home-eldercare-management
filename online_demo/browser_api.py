@@ -118,5 +118,6 @@ def request(method, path, body):
             session = DemoSession()
         if role is not None:
             session.select_role(role)
-        return DemoRequest("GET", "/api/session", "").response
-    return DemoRequest(method, path, body).response
+        return (*DemoRequest("GET", "/api/session", "").response, False)
+    req = DemoRequest(method, path, body)
+    return (*req.response, getattr(req, "expired_visits", False))

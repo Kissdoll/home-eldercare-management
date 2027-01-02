@@ -21,6 +21,11 @@ def future_slot(days=5, hour=10):
     return dt.strftime('%Y-%m-%d') + f'T{hour:02d}:00'
 
 
+def signup_identity(age):
+    today=datetime.now(app.LOCAL_TIME).date()
+    return {'role':'user','age':age,'birth_date':f'{today.year-age:04}-01-01'}
+
+
 def fixture_identity():
     digits = '99999919800101001'
     check = '10X98765432'[sum(int(v)*w for v,w in zip(digits,(7,9,10,5,8,4,2,1,6,3,7,9,10,5,8,4,2)))%11]
@@ -85,6 +90,37 @@ class V2WorkflowTests(unittest.TestCase):
             status, _ = c.login(username)
             self.assertEqual(status, 200)
         return c
+
+    def test_expired_visit_is_preserved_and_can_be_edited(self):
+        elder, worker = self.client('elder'), self.client('worker')
+        overdue = (datetime.now(app.LOCAL_TIME)-timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M')
+        with app.database(self.db_path, write=True) as db:
+            db.execute('UPDATE orders SET slot=? WHERE id=6', (overdue,))
+        self.assertFalse(self.client().req('/api/public/verify?code=639412')[1]['valid'])
+        status, original = elder.req('/api/orders/6')
+        self.assertEqual(status, 200)
+        self.assertEqual((original['status'],original['outcome'],original['visit_code']),('closed','failed',''))
+        self.assertTrue(original['can_edit_unfulfilled'])
+        self.assertEqual([e['action'] for e in original['events']].count('expire'),1)
+        self.assertEqual(worker.req('/api/orders/6/start',{})[0],409)
+        self.assertEqual(elder.req('/api/orders?status=unfulfilled')[1]['total'],1)
+        self.assertEqual(elder.req('/api/complaints',dict(order_id=6,content='无人到场',category=app.COMPLAINT_CATEGORIES[0]))[0],201)
+        payload=dict(edit=True,service_id=1,slot=future_slot(),note='变更服务项目及时间')
+        status, replacement = elder.req('/api/orders/6/reopen',payload)
+        self.assertEqual(status,201,replacement)
+        self.assertEqual(replacement['parent_order_id'],6)
+        self.assertEqual(replacement['status'],'pending')
+        self.assertEqual(replacement['service_id'],1)
+        self.assertEqual(elder.req('/api/orders/6')[1]['outcome'],'failed')
+        self.assertEqual(elder.req('/api/orders/6/reopen',payload)[0],409)
+
+    def test_worker_registration_and_reject_age_mismatch(self):
+        anonymous = self.client()
+        signup = dict(name='新用户',username='worker_new',new_password='Password123!',confirm_password='Password123!')
+        self.assertEqual(anonymous.req('/api/register',{**signup,**signup_identity(61),'age':60})[0],400)
+        self.assertEqual(anonymous.req('/api/register',{**signup,'role':'worker'})[1]['role'],'worker')
+        self.assertEqual(anonymous.login('worker_new','Password123!')[0],200)
+        self.assertEqual(anonymous.req('/api/orders')[1]['total'],0)
 
     def test_desktop_booking_rules_and_privacy(self):
         family, elder = self.client('family'), self.client('elder')
@@ -170,7 +206,7 @@ class V2WorkflowTests(unittest.TestCase):
         anonymous = self.client()
         pwd = 'TestPass123!'
         self.assertEqual(anonymous.req('/api/register', {
-            'role':'elder','username':'elder_test29','name':'测试老人','address':'虚构地址',
+            **signup_identity(72),'username':'elder_test29','name':'测试老人','address':'虚构地址',
             'new_password':pwd,'confirm_password':pwd})[0],201)
         elder = self.client()
         self.assertEqual(elder.login('elder_test29',pwd)[0],200)
@@ -317,7 +353,7 @@ class V2WorkflowTests(unittest.TestCase):
     def test_four_role_registration_and_consent_lifecycle(self):
         anon = self.client()
         st, reg_elder = anon.req('/api/register', {
-            'role': 'elder', 'username': 'elder_new', 'name': '王奶奶',
+            **signup_identity(73), 'username': 'elder_new', 'name': '王奶奶',
             'address': '长青社区桂花园 3 栋 201', 'zone': '长青片区',
             'new_password': 'Password123!', 'confirm_password': 'Password123!',
         })
@@ -326,7 +362,7 @@ class V2WorkflowTests(unittest.TestCase):
         self.assertTrue(reg_elder['recovery_code'])
 
         st, reg_fam = anon.req('/api/register', {
-            'role': 'family', 'username': 'fam_new', 'name': '王小军',
+            **signup_identity(60), 'username': 'fam_new', 'name': '王小军',
             'new_password': 'Password123!', 'confirm_password': 'Password123!',
         })
         self.assertEqual(st, 201)

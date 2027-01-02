@@ -183,7 +183,7 @@ function resultHeader(o) {
     '</h2>' +
     html(o.visit_detail) +
     '</div><div class="care-row"><button class="primary" data-ui="rebook">再次预约</button>' +
-    (o.can_reopen ? '<button class="quiet" data-ui="reopen-order">复核重开 / 续办</button>' : '') +
+    (!o.can_edit_unfulfilled && o.can_reopen ? '<button class="quiet" data-ui="reopen-order">复核重开 / 续办</button>' : '') +
     '</div>' +
     residentReview(o)
   );
@@ -540,7 +540,7 @@ function receiptPrint() {
     '</p><p>费用说明　' +
     html(o.price_hint) +
     '</p><p>办理状态　' +
-    html(catalog.status[o.status]) +
+    html(o.outcome === 'failed' ? '未履约' : catalog.status[o.status]) +
     '</p><hr><p>经办人　' +
     html(user.name) +
     '　　　签收人　____________</p>';
@@ -842,7 +842,7 @@ async function reportView(month = todayBJ().slice(0, 7)) {
     b.slot.replace('T', ' '),
     b.elder,
     b.name,
-    catalog.status[b.status],
+    b.outcome === 'failed' ? '未履约' : catalog.status[b.status],
     b.subsidy,
     money(b.net),
     money(b.grant),

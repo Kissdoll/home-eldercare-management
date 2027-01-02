@@ -290,7 +290,7 @@ class WorkflowTests(unittest.TestCase):
                   'confirm_password':'FirstPass123!','role':'admin'}
         self.expect(client,'register',400,{**signup,'confirm_password':'wrong'})
         self.expect(client,'register',400,signup) # new explicit role validation
-        signup['role']='family'
+        signup.update(role='user', age=40, birth_date=f'{datetime.now(LOCAL_TIME).year-40}-01-01')
         created = self.expect(client,'register',201,signup)
         self.expect(client,'register',409,signup)
         self.expect(client,'profile',401)

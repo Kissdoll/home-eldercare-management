@@ -150,12 +150,13 @@ def public_verify_visit(db, code):
         LEFT JOIN users w ON w.id=o.worker_id
         LEFT JOIN worker_profiles wp ON wp.user_id=o.worker_id
         WHERE o.visit_code=? AND o.status IN ('assigned','accepted','submitted')
+          AND o.slot>strftime('%Y-%m-%dT%H:%M','now','+7 hours')
           AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.order_id=o.id)
     """, (code,)).fetchone()
     if not row:
         return {
             'valid': False,
-            'message': '核验码无效或已作废（可能已退单、改派或结束）。请勿开门，并联系当地社区真实公开电话核实。',
+            'message': '核验码无效或已作废（可能已超时、退单、改派或结束）。请勿开门，并联系当地社区真实公开电话核实。',
         }
     return {
         'valid': True,

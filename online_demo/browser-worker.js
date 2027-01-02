@@ -88,8 +88,8 @@ async function start(tab) {
   return async ({id, method, path, body}) => {
     const response = api.request(method, path, body);
     try {
-      const [status, type, payload] = response.toJs({create_proxies: false});
-      if ((method === 'POST' || /^\/api\/(?:orders\/\d+|profile\/elders\/\d+)$/.test(path)) && status < 400) await save();
+      const [status, type, payload, expired] = response.toJs({create_proxies: false});
+      if (expired || ((method === 'POST' || /^\/api\/(?:orders\/\d+|profile\/elders\/\d+)$/.test(path)) && status < 400)) await save();
       self.postMessage({id, status, type, payload});
     } finally {
       response.destroy();

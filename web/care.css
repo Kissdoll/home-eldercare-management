@@ -475,3 +475,18 @@ body .care-dialog .v2-dialog-body p,
 .sos-contact-item p {
   text-wrap: pretty;
 }
+
+.login-submit-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.login-submit-row button { min-height: 44px; }
+#register-form fieldset {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 6px 0;
+  padding: 12px;
+}
+#register-form input[type="file"] { min-width: 0; }

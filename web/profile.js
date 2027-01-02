@@ -444,7 +444,7 @@ async function eldersView(focusId) {
 function recentFamilyRecords(data) {
   const rows=data.orders.slice(0,10);
   return '<section class="panel family-recent"><div class="elder-list-heading"><h2>预约记录</h2><span class="muted">最近 '+rows.length+' 条</span></div>' +
-    (rows.length?'<ul class="family-record-list">'+rows.map(o=>'<li><div><strong>'+html(o.service_name)+'</strong><span class="muted">'+html(elderDisplayName(o))+' · '+recordSlot(o.slot)+' · '+code(o.id)+'</span></div>'+statusPill(o.status)+orderLink(o,'family-profile')+'</li>').join('')+'</ul>':'<p class="workspace-empty">暂无预约记录。</p>') +
+    (rows.length?'<ul class="family-record-list">'+rows.map(o=>'<li><div><strong>'+html(o.service_name)+'</strong><span class="muted">'+html(elderDisplayName(o))+' · '+recordSlot(o.slot)+' · '+code(o.id)+'</span></div>'+statusPill(o.status, o.outcome)+orderLink(o,'family-profile')+'</li>').join('')+'</ul>':'<p class="workspace-empty">暂无预约记录。</p>') +
     '<div class="family-more"><button class="quiet" type="button" data-ui="family-records-view">查看更多</button></div></section>';
 }
 async function profileView(focus=false) {
@@ -480,5 +480,5 @@ function recentElderRecords(data) {
   const rows=data.orders.slice(0,5);
   return '<section class="panel elder-record-preview"><div class="elder-section-head"><div><h2>查看我的服务记录</h2><p class="muted">最近 '+rows.length+' 条，按登记时间从新到旧排列。</p></div>'+
     '<button class="quiet" type="button" data-ui="elder-records-view" aria-label="查看更多服务记录">查看更多</button></div>'+
-    (rows.length?'<ul class="family-record-list">'+rows.map(o=>'<li><div><strong>'+html(o.service_name)+'</strong><span class="muted">'+recordSlot(o.slot)+' · '+code(o.id)+'</span></div>'+statusPill(o.status)+orderLink(o,'elder-profile')+'</li>').join('')+'</ul>':'<p class="workspace-empty">还没有服务记录。预约服务后，可以在这里查看进度。</p>')+'</section>';
+    (rows.length?'<ul class="family-record-list">'+rows.map(o=>'<li><div><strong>'+html(o.service_name)+'</strong><span class="muted">'+recordSlot(o.slot)+' · '+code(o.id)+'</span></div>'+statusPill(o.status, o.outcome)+orderLink(o,'elder-profile')+'</li>').join('')+'</ul>':'<p class="workspace-empty">还没有服务记录。预约服务后，可以在这里查看进度。</p>')+'</section>';
 }
