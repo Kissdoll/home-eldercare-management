@@ -137,6 +137,10 @@ public final class MainActivity extends Activity {
                 return true;
             }
 
+            @Override public void onPageFinished(WebView view, String url) {
+                if (sameOriginAndPath(Uri.parse(url))) view.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
+            }
+
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) showConnectionFailure();
             }
@@ -200,7 +204,12 @@ public final class MainActivity extends Activity {
         errorPanel.setVisibility(View.GONE);
         desk.setVisibility(View.VISIBLE);
         siteStatus.setText(DEMO_URL.equals(serviceUrl) ? "在线课程演示" : "社区服务连接");
-        desk.loadUrl(Uri.parse(serviceUrl).buildUpon().appendQueryParameter("app", "android").build().toString());
+        desk.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
+        Uri.Builder url = Uri.parse(serviceUrl).buildUpon().appendQueryParameter("app", "android");
+        if (DEMO_URL.equals(serviceUrl)) {
+            url.appendQueryParameter("app_version", "1.0.1");
+        }
+        desk.loadUrl(url.build().toString());
     }
 
     private void showConnectionFailure() {
