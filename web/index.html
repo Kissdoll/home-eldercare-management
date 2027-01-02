@@ -14,6 +14,8 @@
 <script src="chat.js" defer></script>
 <script src="workspace.js" defer></script>
 <script src="profile.js" defer></script>
+<script src="team.js" defer></script>
+<script src="assistant.js" defer></script>
 <script src="v2_ui.js" defer></script>
 <script src="care.js" defer></script>
 <script src="identity.js" defer></script>
@@ -24,11 +26,13 @@
 <a class="skip-link" href="#app">跳到主要内容</a>
 <header class="top">
   <div class="top-inner">
+    <button type="button" class="quiet sidebar-open" id="sidebar-open" aria-controls="workspace-navigation" aria-expanded="false" aria-label="展开侧栏" hidden>☰</button>
     <span class="brand-icon" aria-hidden="true">家</span>
-    <span class="brand">居家养老服务台 <small class="version-tag">v2 · 课程演示</small></span>
+    <span class="brand">居家养老服务台</span>
     <div class="top-global-tools">
-      <button type="button" class="sos-button" data-global="emergency" aria-haspopup="dialog">紧急求助</button>
-      <button type="button" class="quiet care-toggle" data-global="care-mode" aria-pressed="false" title="切换大字高对比长辈关怀模式">关怀大字</button>
+      <button type="button" class="sos-button" data-global="emergency" hidden aria-haspopup="dialog">紧急求助</button>
+      <button type="button" class="quiet care-toggle" hidden data-global="care-mode" aria-pressed="false" title="切换大字高对比长辈关怀模式">关怀大字</button>
+      <button type="button" class="quiet" data-global="public-guide" aria-haspopup="dialog">社区热线与公示</button>
     </div>
 
     <div id="account"></div>

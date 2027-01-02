@@ -46,10 +46,12 @@ const careMode = (() => {
   function initForRole(role) {
     let saved = null;
     try { saved = localStorage.getItem(KEY + '_' + (role || 'guest')); } catch {}
-    const shouldEnable = saved ? saved === 'on' : role === 'elder';
+    document.querySelector('[data-global="care-mode"]').hidden = role !== 'elder';
+    const shouldEnable = role === 'elder' && saved !== 'off';
     apply(shouldEnable, false);
   }
   function toggle(role) {
+    if (role !== 'elder') return;
     const next = document.documentElement.dataset.careMode !== 'on';
     apply(next, false);
     try { localStorage.setItem(KEY + '_' + (role || 'guest'), next ? 'on' : 'off'); } catch {}

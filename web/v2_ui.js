@@ -52,16 +52,14 @@ async function openPublicGuideModal(opener) {
     const tips = info.anti_fraud_tips.map(t => '<li>' + html(t) + '</li>').join('');
     const items = info.services.map(s =>
       '<div class="public-service-item"><h3>' + html(s.name) + '</h3>' +
-      '<div class="badge-row"><span class="tag-chip">' + html(s.coverage_type) + '</span>' +
-      '<span class="tag-chip info">' + html(s.price_hint) + '</span></div>' +
       '<p><strong>包含：</strong>' + scopeList(s.scope_included || s.description) + '</p>' +
       '<p class="muted"><strong>不含：</strong>' + html(s.scope_excluded || '以社区审核为准') + '</p></div>'
     ).join('');
-    openV2Dialog('社区服务公示与参考费用（课程演示）',
+    openV2Dialog('社区热线与服务公示',
       '<div class="transparency-card"><p><strong>' + html(info.community_name) + '</strong> · 社区热线示例：<strong class="public-hotline">' +
       html(info.official_hotline) + '</strong></p><p>' + html(info.service_hours) + ' · ' + html(info.service_address) + '</p></div>' +
       '<section><h3>防诈骗核验须知</h3><ul class="v2-list">' + tips + '</ul></section>' +
-      '<section><h3>全部服务项目与参考补贴示例（共 ' + info.services.length + ' 项）</h3><div class="public-service-grid">' + items + '</div></section>',
+      '<section><h3>全部服务项目（共 ' + info.services.length + ' 项）</h3><div class="public-service-grid">' + items + '</div></section>',
       opener
     );
   } catch (err) {
@@ -155,9 +153,7 @@ function visitCodeCardHtml(o) {
 
 function transparencySectionHtml(o) {
   return '<div class="transparency-card">' +
-    '<div class="badge-row"><span class="tag-chip">' + html(o.coverage_type || '社区服务') + '</span>' +
-    '<span class="tag-chip info">' + html(o.price_hint || '以社区审核为准') + '</span>' +
-    '<span class="tag-chip">' + html(o.source_channel_label || '线上预约') + '</span>' +
+    '<div class="badge-row"><span class="tag-chip">' + html(o.source_channel_label || '线上预约') + '</span>' +
     (o.priority && o.priority !== 'normal' ? '<span class="tag-chip warn">' + html(o.priority_label) + '</span>' : '') +
     (o.parent_order_id ? '<span class="tag-chip warn">续办自 ' + code(o.parent_order_id) + '</span>' : '') +
     '</div>' +
@@ -212,13 +208,16 @@ function deliverablesSectionHtml(o) {
 
 function smartDispatchFieldHtml(o) {
   const candidates = o.dispatch_candidates || [];
+  const available = candidate => !candidate.is_current && !candidate.same_slot_conflict && candidate.skill_match &&
+    !['leave', 'absent'].includes(candidate.attendance_status);
+  const firstAvailable = candidates.find(available);
   if (!candidates.length) {
     return '<label>服务人员<select name="worker_id" required>' + option('', '请选择') +
       catalog.workers.filter(w => w.id !== o.worker_id).map(w => option(w.id, w.name)).join('') + '</select></label>';
   }
   const filtered = candidates.filter(c => !c.is_current);
   return '<div class="span"><p class="section-subtitle">智能派单推荐（按技能匹配、老人偏好、熟人优先与跨片区路程缓冲自动排序）</p>' +
-    '<div class="dispatch-list">' + filtered.map((c, idx) => {
+    '<div class="dispatch-list">' + filtered.map(c => {
       const tags = [
         c.skill_match ? '<span class="tag-chip good">✓ 技能匹配</span>' : '<span class="tag-chip danger">✕ 缺技能：' + html(c.required_skill) + '</span>',
         c.is_preferred ? '<span class="tag-chip good">★ 老人首选熟人</span>' : '',
@@ -227,7 +226,7 @@ function smartDispatchFieldHtml(o) {
       ].filter(Boolean).join('');
       const warns = c.warnings.length ? '<ul class="dispatch-warnings">' + c.warnings.map(w => '<li>' + html(w) + '</li>').join('') + '</ul>' : '';
       return '<label class="dispatch-option"><input type="radio" name="worker_id" value="' + c.id + '" required' +
-        (idx === 0 && !c.same_slot_conflict && c.skill_match ? ' checked' : '') + (c.same_slot_conflict || !c.skill_match ? ' disabled' : '') + '>' +
+        (c === firstAvailable ? ' checked' : '') + (available(c) ? '' : ' disabled') + '>' +
         '<div><strong>' + html(c.name) + (c.gender ? '（' + html(c.gender) + '）' : '') + '</strong>' +
         '<div class="badge-row">' + tags + '</div>' +
         (c.certificate_info ? '<div class="muted small-meta">资质：' + html(c.certificate_info) + '</div>' : '') +
@@ -302,36 +301,77 @@ async function complaintsView(presetOrderId = '', page = 1) {
   if (user.role === 'worker') return;
   const request = ++viewRequest;
   const data = user.role === 'admin' ? await queryPage('complaints',{status:complaintStatus},page) : null;
-  const recent = data ? [] : (await api('orders?recent=1')).orders;
-  if(presetOrderId && !recent.some(o=>o.id==presetOrderId))recent.unshift(await api('orders/'+presetOrderId));
+  const recent = data ? [] : (await api('complaints/eligible-orders')).orders;
   if (request !== viewRequest) return;
   resetContent();
   const isAdmin = user.role === 'admin';
-  const formHtml = !isAdmin ? '<section class="panel"><h2>提交独立保密投诉 / 服务异议</h2>' +
+  const formHtml = !isAdmin ? '<section class="panel"><h2>提交保密投诉</h2>' +
     '<p class="muted">本通道与服务人员彻底隔离，涉事服务人员无法看到您的投诉内容，不会影响后续正常服务。</p>' +
     '<form id="complaint-form"><div class="fields">' +
     '<label>投诉分类<select name="category" required>' + catalog.complaint_categories.map(c => option(c, c)).join('') + '</select></label>' +
-    '<label>关联服务单（选填）<select name="order_id">'+option('','不关联具体服务单')+recent.map(o=>option(o.id,code(o.id)+' · '+o.service_name+' · '+o.slot.slice(5,10))).join('')+'</select></label>' +
+    '<label>关联服务单（选填）<select name="order_id">'+option('','不关联具体服务单')+recent.map(o=>option(o.id,code(o.id)+' · '+o.service_name+' · '+o.slot.replace('T', ' '))).join('')+'</select></label>' +
     '<label class="span">具体情况说明<textarea name="content" rows="3" required maxlength="800" placeholder="请说明遇到的问题、经过和您的诉求"></textarea></label>' +
     '<label class="checkbox-inline span"><input type="checkbox" name="anonymous" value="1"> 匿名提交（社区处理时隐藏我的姓名）</label>' +
-    '</div><p class="error" role="alert" hidden></p><div class="form-actions"><button class="primary">提交保密投诉</button></div></form></section>' : '';
+    '</div><p class="error" role="alert" hidden></p><div class="form-actions centered-actions"><button class="primary">提交保密投诉</button></div></form></section>' : '';
 
   const historyButton='<button type="button" class="quiet complaint-history-button" data-ui="complaint-history" aria-haspopup="dialog">我的投诉记录</button>';
-  workspaceFrame('complaints', isAdmin ? '保密投诉处理' : '保密投诉',
+  workspaceFrame('complaints', isAdmin ? '投诉处理' : '保密投诉',
     isAdmin ? '请安排非涉事人员在承诺期限内回访办结。' : '这里的反馈只交给社区处理，不会显示给服务人员。',
     formHtml + (data ? '<section class="panel" data-complaint-list><h2>' + (isAdmin ? '全部投诉队列' : '我的投诉记录') + '（' + data.total + '）</h2>' +
-    complaintFilter() + complaintCards(data,isAdmin) + complaintPager(data)+'</section>':''),'',data?'':historyButton);
+    complaintFilter() + complaintCards(data,isAdmin) + complaintPager(data)+'</section>':'') +
+    '', isAdmin ? qualityReportLink('complaints') : '', data ? '' : historyButton);
   const listing=app.querySelector('[data-complaint-list]');
-  if(!listing)app.querySelector('#complaint-form select[name=order_id]').value=String(presetOrderId||'');
+  if (!listing && recent.some(order => order.id === Number(presetOrderId))) {
+    app.querySelector('#complaint-form select[name=order_id]').value = String(presetOrderId);
+  }
   if(listing) {
     listing.querySelector('select').value=complaintStatus;
     listing.querySelector('select').onchange=e=>{complaintStatus=e.target.value; complaintsView().catch(err=>toast(err.message));};
     listing.dataset.page=data.page;
     listing.addEventListener('click',e=>{
+      const edit = e.target.closest('[data-complaint-edit]');
+      if (edit) {
+        const complaint = data.complaints.find(item => item.id === Number(edit.dataset.complaintEdit));
+        if (complaint) openComplaintEditor(edit, complaint, data.page);
+        return;
+      }
       const btn=e.target.closest('[data-complaint-page]:not(:disabled)');
       if(btn)complaintsView('',Number(btn.dataset.complaintPage)).then(()=>app.querySelector('[data-complaint-list] h2')?.scrollIntoView({block:'start'})).catch(err=>toast(err.message));
     });
   }
+}
+
+async function suggestionsView(page = 1) {
+  if (user.role === 'worker') return;
+  const request = ++viewRequest;
+  const admin = user.role === 'admin';
+  const data = admin ? await queryPage('suggestions', {}, page) : null;
+  if (request !== viewRequest) return;
+  resetContent();
+  workspaceFrame('suggestions', '服务建议', '', suggestionsSection(data), admin ? qualityReportLink('suggestions') : '');
+  app.querySelector('#service-suggestions').addEventListener('click', e => {
+    const button = e.target.closest('[data-suggestion-page]:not(:disabled)');
+    if (button) suggestionsView(Number(button.dataset.suggestionPage)).catch(err => toast(err.message));
+  });
+}
+
+function suggestionsSection(data) {
+  const heading = '<section class="panel" id="service-suggestions"><h2>服务建议</h2>';
+  if (!data) {
+    return heading + '<p>欢迎分享对服务台功能、预约流程或上门服务的建议。</p>' +
+      '<form id="suggestion-form"><div class="fields">' +
+      '<label>建议类型<select name="category" required>' +
+      ['产品建议', '服务建议', '其他建议'].map(value => option(value, value)).join('') + '</select></label>' +
+      '<label class="span">建议内容<textarea name="content" rows="4" required maxlength="800" placeholder="请告诉我们遇到的困难，或您希望改进的地方"></textarea></label>' +
+      '</div><p class="error" role="alert" hidden></p><div class="form-actions centered-actions"><button class="primary">提交服务建议</button></div></form></section>';
+  }
+  const cards = data.suggestions.map(item => '<article class="v2-card"><h3>' + html(item.category) + '</h3>' +
+    '<p class="muted">' + html(item.author) + ' · ' + timeStamp(item.created_at) + '</p>' +
+    '<p class="pre-wrap">' + html(item.content) + '</p></article>').join('');
+  const pager = data.pages > 1 ? '<div class="pager"><span>第 ' + data.page + ' / ' + data.pages + ' 页</span>' +
+    '<button type="button" class="quiet" data-suggestion-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>上一页</button>' +
+    '<button type="button" class="quiet" data-suggestion-page="' + (data.page + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>下一页</button></div>' : '';
+  return heading + (cards ? '<div class="card-grid-2">' + cards + '</div>' + pager : '<p class="muted">暂无服务建议。</p>') + '</section>';
 }
 
 function complaintCards(data,isAdmin) {
@@ -342,21 +382,35 @@ function complaintCards(data,isAdmin) {
     '<span class="tag-chip ' + (c.status === 'resolved' ? 'good' : c.status === 'investigating' ? 'info' : 'warn') + '">' + html(c.status_label) + '</span></div>' +
     '<p class="m0 pre-wrap">' + html(c.content.replace(/^【课程演示】\s*/,'')) + '</p>' +
     '<p class="muted small-meta m0">承诺办结期限：' + html(c.deadline_at || '2个工作日内') +
-    (c.handler_name ? ' · 独立承办人：' + html(c.handler_name.replace('课程演示专席','社区回访专席')) : '') + '</p>' +
+    (c.handler_name ? ' · 独立承办人：' + html(c.handler_name.replace('课程演示专席','社区回访专席')) : '') +
+    (isAdmin && c.processed_by ? ' · 最近登记：' + html(c.processed_by) : '') + '</p>' +
     (c.resolution_note ? '<div class="transparency-card m0"><strong>处理结果：</strong>' + html(c.resolution_note.replace(/^【课程演示】\s*/,'')) + '</div>' : '') +
     complaintExtra(c,isAdmin) +
-    (isAdmin ? '<details><summary class="details-summary">登记独立核查与处理结果</summary>' +
-      '<form class="complaint-handle-form" data-cid="' + c.id + '">' +
-      '<label>处理状态<select name="status">' + Object.entries(catalog.complaint_status).map(([k, v]) =>
-        '<option value="' + k + '"' + (k === c.status ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
-      '<label>指定独立处理人（须与被投诉人员分离）<input name="handler_name" maxlength="40" value="' + html((c.handler_name || user.name).replace('课程演示专席','社区回访专席')) + '"></label>' +
-      '<label>承诺回复日期<input name="deadline_at" type="date" value="' + html(c.deadline_at) + '"></label>' +
-      '<label>核查与反馈说明<textarea name="resolution_note" rows="2" maxlength="600">' + html(c.resolution_note.replace(/^【课程演示】\s*/,'')) + '</textarea></label>' +
-      '<p class="error" role="alert" hidden></p><div class="form-actions"><button class="primary">保存处理结果</button></div></form></details>' : '') +
+    (isAdmin ? '<button type="button" class="quiet" aria-haspopup="dialog" data-complaint-edit="' + c.id +
+      '">登记独立核查与处理结果</button>' : '') +
     '</article>'
   ).join('') + '</div>' : '<p class="workspace-empty">暂无投诉或服务异议记录。</p>';
 
 }
+function openComplaintEditor(opener, complaint, page) {
+  const form = openProfileDialog(opener, {
+    title: '登记独立核查与处理结果',
+    formId: 'complaint-handle-form',
+    confirm: '保存处理结果',
+    values: {status: complaint.status},
+    fields: '<label>处理状态<select name="status">' + Object.entries(catalog.complaint_status)
+      .map(([key, label]) => option(key, label)).join('') + '</select></label>' +
+      profileField('指定独立处理人（须与被投诉人员分离）', 'handler_name',
+        (complaint.handler_name || user.name).replace('课程演示专席', '社区回访专席'), 40, 'text', 'off') +
+      '<label>承诺回复日期<input name="deadline_at" type="date" value="' + html(complaint.deadline_at) + '"></label>' +
+      '<label class="span">核查与反馈说明<textarea name="resolution_note" rows="4" maxlength="600">' +
+      html(complaint.resolution_note.replace(/^【课程演示】\s*/, '')) + '</textarea></label>',
+  });
+  form.dataset.cid = complaint.id;
+  form.dataset.page = page;
+  form.querySelector('.form-actions').classList.add('centered-actions');
+}
+
 function complaintPager(data) {
   if(data.pages<=1)return '<nav class="complaint-pager"><span>共 '+data.total+' 条</span></nav>';
   return '<nav class="complaint-pager" aria-label="投诉记录分页"><span aria-live="polite">第 '+data.page+' / '+data.pages+' 页 · 共 '+data.total+' 条 · 每页 10 条</span>'+
@@ -464,13 +518,13 @@ async function openIdentityReview(opener) {
 async function proxyBookingView() {
   if (user.role !== 'admin') return;
   const request = ++viewRequest;
-  const [data,identity] = await Promise.all([api('admin/elders'),api('admin/identity')]);
+  const [data, identity, activity] = await Promise.all([api('admin/elders'), api('admin/identity'), api('admin/intake-activity')]);
   if (request !== viewRequest) return;
   resetContent();
   const hours = Array.from({ length: 10 }, (_, i) => String(i + 8).padStart(2, '0') + ':00');
   const elderOpts = data.elders.map(e => option(e.id, elderDisplayName(e) + '（' + e.zone + (e.has_account ? '' : ' · 无账号') + '）')).join('');
   const verifyHtml = data.pending_verifications.length ? '<div class="card-grid-2">' + data.pending_verifications.map(v =>
-    '<article class="v2-card"><div class="v2-card-head"><div><h3>' + html(v.family_name) + ' → ' + html(v.elder_name) + '</h3>' +
+    '<article class="v2-card"><div class="v2-card-head"><div><h3>' + html(v.family_name) + ' → ' + html(withoutDemoLabel(v.elder_name)) + '</h3>' +
     '<p class="muted mt-3">关系：' + html(v.relationship) + ' · 老人尚未开通账号</p></div>' +
     '<span class="tag-chip warn">待社区核验</span></div>' +
     '<p class="muted">凭证：' + html(v.evidence_kind === 'signature' ? '老人手写电子签名' : v.evidence_kind === 'video' ? '老人本人同意视频' : '历史关联 · 无电子凭证') + (v.evidence_created_at ? ' · '+timeStamp(v.evidence_created_at) : '') + '</p>' +
@@ -483,7 +537,7 @@ async function proxyBookingView() {
     '<section class="panel"><h2>代客建单（统一排队与跨渠道查重）</h2>' +
     '<button type="button" class="quiet" data-care="quick">＋ 快速建档并代录</button><form id="proxy-order-form"><div class="fields">' +
     '<label>服务对象<select name="elder_id" required>' + elderOpts + '</select></label>' +
-    '<label>服务项目<select name="service_id" required>' + catalog.services.map(s => option(s.id, s.name + '（' + s.coverage_type + '）')).join('') + '</select></label>' +
+    '<label>服务项目<select name="service_id" required>' + catalog.services.map(s => option(s.id, s.name)).join('') + '</select></label>' +
     '<label class="span" hidden id="proxy-custom">自定义服务名称<input name="custom_service_name" maxlength="40"></label>'+
     '<label>受理来源渠道<select name="source_channel">' +
     option('phone', '社区电话代录') + option('window', '社区窗口代录') + option('home_visit', '入户走访代录') + '</select></label>' +
@@ -499,7 +553,10 @@ async function proxyBookingView() {
     '<div class="form-actions"><button type="button" class="quiet" id="proxy-check-dup">检查当日疑似重复单</button>' +
     '<button class="primary">提交代录服务单</button></div></form></section>' +
     '<section class="panel"><h2>家属个人认证核验</h2>'+identityQueueHtml(identity.items || [])+'</section>'+
-    '<section class="panel"><h2>无账号老人家属关联核验（' + data.pending_verifications.length + '）</h2>' + verifyHtml + '</section>'
+    '<section class="panel"><h2>无账号老人家属关联核验（' + data.pending_verifications.length + '）</h2>' + verifyHtml + '</section>' +
+    '<section class="panel"><div class="panel-heading"><h2>近期建档与核验记录</h2>' +
+    '<button type="button" class="profile-more-link" data-ui="intake-activity-view">查看更多</button></div>' +
+    activityRows(activity.entries.slice(0, 5)) + '</section>'
   );
   const form = app.querySelector('#proxy-order-form');
   form.elements.service_id.onchange=()=>{
@@ -530,7 +587,7 @@ async function proxyBookingView() {
 }
 
 /* Recurring Service Plans View (P1 #8) */
-async function recurringPlansView() {
+async function recurringPlansView(openPlanId = '', notice = '') {
   if (user.role === 'worker') return;
   const request = ++viewRequest;
   const data = await api('plans');
@@ -547,18 +604,17 @@ async function recurringPlansView() {
   const planCards = data.plans.length ? '<div class="card-grid-2">' + data.plans.map(p => {
     const daysText = p.weekdays.split(',').map(d => dayNames[Number(d)] || d).join('、');
     const stLabel = p.status === 'active' ? '生效中' : p.status === 'paused' ? '已暂停' : '已结束';
-    return '<article class="v2-card"><div class="v2-card-head"><div><h3>' + html(p.service_name) + ' · ' + html(p.elder_name) + '</h3>' +
+    return '<article class="v2-card"><div class="v2-card-head"><div><h3>' + html(p.service_name) + ' · ' + html(withoutDemoLabel(p.elder_name)) + '</h3>' +
       '<p class="muted mt-3">每' + html(daysText) + ' ' + html(p.hour) + ' · ' + html(p.start_date) + ' 至 ' + html(p.end_date) + '</p></div>' +
       '<span class="tag-chip ' + (p.status === 'active' ? 'good' : 'warn') + '">' + stLabel + '</span></div>' +
-      (p.note ? '<p class="m0">' + html(p.note) + '</p>' : '') +
-      planCalendar(p) +
+      (p.note ? '<p class="m0">' + html(withoutDemoLabel(p.note)) + '</p>' : '') +
       '<p class="muted small-meta m0">已生成有效工单：<span data-plan-count>' + p.generated_count + '</span> 条 · 创建人：' + html(p.creator_name) + '</p>' +
       '<div class="form-actions">' +
-      (p.status === 'active' ? '<button type="button" class="primary" data-ui="generate-plan" data-plan-id="' + p.id + '">生成未来14天工单</button>' +
+      (p.status === 'active' ? '<button type="button" class="primary" data-plan-calendar="' + p.id + '" aria-haspopup="dialog">未来14天排期与请假</button>' +
         '<button type="button" class="quiet" data-ui="toggle-plan" data-plan-id="' + p.id + '" data-next-status="paused">暂停计划</button>' : '') +
       (p.status === 'paused' ? '<button type="button" class="primary" data-ui="toggle-plan" data-plan-id="' + p.id + '" data-next-status="active">恢复计划</button>' : '') +
-      (p.status !== 'ended' ? '<button type="button" class="quiet danger-action" data-ui="toggle-plan" data-plan-id="' + p.id + '" data-next-status="ended">结束</button>' : '') +
-      '</div><div class="plan-gen-result" data-plan-out="' + p.id + '"></div></article>';
+      (p.status !== 'ended' ? '<button type="button" class="quiet danger-action" data-ui="toggle-plan" data-plan-id="' + p.id + '" data-next-status="ended">结束计划</button>' : '') +
+      '</div></article>';
   }).join('') + '</div>' : '<p class="workspace-empty">暂无周期服务计划。</p>';
 
   const todayStr = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
@@ -568,17 +624,32 @@ async function recurringPlansView() {
     '为送餐、助洁、关爱探访等重复性需求建立固定周期，一键生成未来两周工单并自动标出冲突断档。',
     '<section class="panel"><h2>新建周期服务计划</h2><form id="plan-create-form"><div class="fields">' +
     elderField +
-    '<label>服务项目<select name="service_id" required>' + stdServices.map(s => option(s.id, s.name + '（' + s.price_hint + '）')).join('') + '</select></label>' +
+    '<label>服务项目<select name="service_id" required>' + stdServices.map(s => option(s.id, s.name)).join('') + '</select></label>' +
     '<label>固定上门时间<select name="hour">' + hours.map(h => option(h, h)).join('') + '</select></label>' +
     '<label>开始日期<input name="start_date" type="date" required value="' + todayStr + '"></label>' +
     '<label>结束日期<input name="end_date" type="date" required value="' + nextMonthStr + '"></label>' +
     '<div class="span"><span class="field-group-label">每周服务日（可多选）</span><div class="weekday-picker">' +
-    [1, 2, 3, 4, 5, 6, 7].map(d => '<label><input type="checkbox" name="weekdays" value="' + d + '"' + (d === 1 || d === 4 ? ' checked' : '') + '>' + dayNames[d] + '</label>').join('') +
+    [1, 2, 3, 4, 5, 6, 7].map(d => '<label><input type="checkbox" name="weekdays" value="' + d + '">' + dayNames[d] + '</label>').join('') +
     '</div></div>' +
     '<label class="span">固定说明备注<textarea name="note" rows="2" maxlength="180" placeholder="例如：少油少盐，送到门口敲两下门"></textarea></label>' +
-    '</div><p class="error" role="alert" hidden></p><div class="form-actions"><button class="primary">创建周期计划</button></div></form></section>' +
+    '</div><p class="error" role="alert" hidden></p><div class="form-actions centered-actions"><button class="primary">创建周期计划</button></div></form></section>' +
     '<section class="panel"><h2>已有周期计划（' + data.plans.length + '）</h2>' + planCards + '</section>'
   );
+  for (const button of app.querySelectorAll('[data-plan-calendar]')) {
+    const plan = data.plans.find(p => p.id === Number(button.dataset.planCalendar));
+    button.onclick = () => openPlanCalendar(button, plan);
+    if (plan.id === Number(openPlanId)) openPlanCalendar(button, plan, notice);
+  }
+}
+
+function openPlanCalendar(opener, plan, notice = '') {
+  const dialog = serviceDialog(opener, 'plan-calendar-dialog');
+  dialog.dataset.planId = plan.id;
+  dialog.innerHTML = '<header class="detail-head"><h2 id="plan-calendar-dialog-title">未来14天排期与请假</h2>' +
+    closeServiceDialogButton + '</header><p class="muted">' + html(plan.service_name) + ' · ' + html(withoutDemoLabel(plan.elder_name)) + '</p>' +
+    planCalendar(plan) + '<div class="form-actions centered-actions"><button type="button" class="primary" data-ui="generate-plan" data-plan-id="' +
+    plan.id + '">生成工单</button></div><div role="status">' + notice + '</div>';
+  showCareDialog(dialog);
 }
 
 function openReopenModal(opener, order) {
@@ -620,7 +691,7 @@ function openPhoneFeedbackModal(opener, unreviewed) {
     '<p class="muted">通过电话回访不会使用手机的老人或未完成/已取消订单家庭，补齐真实服务质量样本。</p>' +
     '<form id="phone-feedback-form"><div class="fields">' +
     '<label class="span">选择回访服务单<select name="order_id" required>' +
-    unreviewed.map(o => option(o.id, code(o.id) + ' · ' + o.elder_name + ' · ' + o.service_name + '（' + (catalog.status[o.status] || o.status) + '）')).join('') +
+    unreviewed.map(o => option(o.id, code(o.id) + ' · ' + elderDisplayName(o) + ' · ' + o.service_name + '（' + (catalog.status[o.status] || o.status) + '）')).join('') +
     '</select></label>' +
     '<label>受访人身份<select name="reviewer_role">' + option('elder', '老人本人') + option('family', '家属') + '</select></label>' +
     '<label>回访满意度评分<select name="rating">' + [5, 4, 3, 2, 1].map(n => option(n, n + ' 分')).join('') + '</select></label>' +

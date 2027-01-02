@@ -7,8 +7,9 @@ on:
       - '.github/workflows/online-demo.yml'
       - 'online_demo/**'
       - 'web/**'
-      - '*.py'
-      - '*.sql'
+      - 'backend/**'
+      - 'database/**'
+      - 'scripts/**'
   workflow_dispatch:
 
 permissions:

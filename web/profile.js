@@ -1,4 +1,5 @@
 function profileNavigation(active) {
+  if (user.role === 'worker') return '';
   if (isResidentRole(user.role)) return active==='profile'?'':profileBack();
   const tabs = [
     ['profile', '个人资料', 'profile-view'],
@@ -15,7 +16,7 @@ function renderAccount() {
   const initial = html(Array.from(user.name.trim())[0] || '人');
   account.innerHTML = '<span class="account-name">' + name + ' · ' + html(roleLabels[user.role]) + '</span>' +
     '<button type="button" class="account-avatar" data-ui="profile-view" aria-label="打开个人中心" title="打开个人中心">' +
-    '<span aria-hidden="true">' + initial + '</span></button><button class="quiet" data-ui="logout">退出</button>';
+    '<span aria-hidden="true">' + initial + '</span></button><button class="quiet" data-ui="logout">退出登录</button>';
 }
 
 function profileField(label, name, value, max, type, autocomplete, required = false) {
@@ -23,20 +24,41 @@ function profileField(label, name, value, max, type, autocomplete, required = fa
     ' autocomplete="' + autocomplete + '"' + (required ? ' required' : '') + '></label>';
 }
 
-function profileSummary(profile) {
-  const values = [
+function profileValues(profile, detailed = false) {
+  return [
     ['姓名', profile.name],
     ['身份角色', roleLabels[profile.role] || profile.role],
     ['性别', profile.gender],
     ['年龄', profile.age == null ? '' : profile.age + ' 岁'],
     ['账号', profile.username],
-    ['电话号码', formatPhone(profile.phone)],
-    ...(profile.role==='elder'?[]:[['邮箱',profile.email]]),
-    ...(profile.role === 'family' ? [
-      ['身份证号', maskIdentity(profile.identity_number)], ['居住地', profile.residence], ['婚姻状况', profile.marital_status]
+    ...(profile.role === 'admin' ? [['工号', profile.employee_number]] : []),
+    ...(profile.role !== 'family' || detailed ? [['电话号码', formatPhone(profile.phone)]] : []),
+    ...(profile.role !== 'elder' && (profile.role !== 'family' || detailed) ? [['邮箱', profile.email]] : []),
+    ...(profile.role === 'family' ? [['居住地', profile.residence]] : []),
+    ...(profile.role === 'family' && detailed ? [
+      ['身份证号', profile.identity_number], ['婚姻状况', profile.marital_status],
+      ['认证状态', identityStatusLabel(profile.identity_status)],
+      ['提交认证时间', timeStamp(profile.submitted_at)], ['核验时间', timeStamp(profile.reviewed_at)],
     ] : []),
     ...(profile.role === 'elder' ? [['服务地址', profile.address], ['所在片区', profile.zone]] : []),
   ];
+}
+
+function profileDetailsList(values) {
+  return '<dl class="profile-details">' + values.map(([label, value]) =>
+    '<div><dt>' + label + '</dt><dd>' + html(value || '未填写') + '</dd></div>').join('') + '</dl>';
+}
+
+function openFamilyProfileDetails(profile, opener) {
+  const dialog = serviceDialog(opener, 'family-profile-dialog');
+  dialog.innerHTML = '<header class="detail-head"><h2 id="family-profile-dialog-title">资料详情</h2>' +
+    closeServiceDialogButton + '</header>' + profileDetailsList(profileValues(profile, true)) +
+    '<div class="form-actions"><button type="button" class="primary">编辑资料</button></div>';
+  dialog.querySelector('.primary').onclick = event => openProfileEditor(profile, event.currentTarget).catch(err => toast(err.message));
+  showCareDialog(dialog);
+}
+
+function profileSummary(profile) {
   let extra = '';
   if (profile.role === 'worker' && profile.worker_profile) {
     const wp = profile.worker_profile;
@@ -47,10 +69,10 @@ function profileSummary(profile) {
   }
   const certification = profile.role === 'family' ? '<div class="identity-status-row"><span class="tag-chip ' +
     (profile.identity_status === 'verified' ? 'good' : 'warn') + '">' + identityStatusLabel(profile.identity_status) + '</span> <span class="muted">' +
-    html(profile.identity_status === 'verified' ? '已通过社区管理员核验' : profile.identity_status === 'pending' ? '资料已提交，等待社区管理员审核。' : '请及时补充身份证、居住地和婚姻状况，提交社区管理员核验。') + '</span></div>' : '';
-  return '<section class="panel"><h2>' + (profile.role === 'elder' ? '我的资料' : '基本资料') + '</h2>' + certification + '<dl class="profile-details">' + values.map(([label, value]) =>
-    '<div><dt>' + label + '</dt><dd>' + html(value || '未填写') + '</dd></div>').join('') + '</dl>' +
-    '<div class="profile-edit-action"><button class="primary" type="button" id="edit-profile">编辑资料</button></div></section>' + extra;
+    html(profile.identity_status === 'verified' ? '已通过社区管理员核验' : profile.identity_status === 'pending' ? '资料已提交，等待社区管理员审核。' : '请在资料详情中补充认证信息。') + '</span></div>' : '';
+  return '<section class="panel"><h2>' + (profile.role === 'elder' ? '我的资料' : '基本资料') + '</h2>' + certification + profileDetailsList(profileValues(profile)) +
+    '<div class="profile-edit-action"><button class="primary" type="button" id="edit-profile">' +
+    (profile.role === 'family' ? '查看详情' : '编辑资料') + '</button></div></section>' + extra;
 }
 
 function openProfileDialog(opener, { title, formId, fields = '', description = '', confirm = '确认', values = {}, danger = false }) {
@@ -87,11 +109,16 @@ const newPasswordFields = '<label>新密码<input name="new_password" type="pass
 
 const familyMaritalStatuses = ['未婚','已婚','离异','丧偶','其他','不便透露'];
 function identityStatusLabel(status) { return ({ incomplete:'待完善认证', pending:'待社区核验', verified:'已认证' })[status] || '待完善认证'; }
-function maskIdentity(value) { return value ? String(value).slice(0, 3) + '***********' + String(value).slice(-4) : ''; }
 
-function openProfileEditor(profile, opener) {
-  openProfileDialog(opener, {
-    title: '编辑资料', formId: 'profile-form', confirm: profile.role === 'family' ? '保存并提交认证' : '保存修改', description: profile.role === 'family' ? '由社区管理员人工认证，未接入外部实名服务。请勿在课程公开演示中输入真实身份证号。' : '', values: { gender: profile.gender, marital_status: profile.marital_status || '' },
+async function openProfileEditor(profile, opener) {
+  const privateInfo = profile.role === 'elder' ? await api('profile/elder-private') : null;
+  if (!opener.isConnected) return;
+  const maritalStatus = privateInfo?.marital_status || profile.marital_status || '';
+  const maritalField = '<label>婚姻状况<select name="marital_status">' +
+    ['', ...new Set([...familyMaritalStatuses, maritalStatus].filter(Boolean))]
+      .map(value => option(value, value || '请选择')).join('') + '</select></label>';
+  const form = openProfileDialog(opener, {
+    title: '编辑资料', formId: 'profile-form', confirm: profile.role === 'family' ? '保存并提交认证' : '保存修改', description: profile.role === 'family' ? '由社区管理员人工认证，未接入外部实名服务。请勿在课程公开演示中输入真实身份证号。' : '', values: { gender: profile.gender, marital_status: maritalStatus },
     fields: profileField('姓名', 'name', profile.name, 40, 'text', 'name', true) +
       '<label>性别<select name="gender">' + profileGenders.map(value => option(value, value || '未填写')).join('') + '</select></label>' +
       '<label>年龄<input type="number" name="age" min="0" max="150" step="1" value="' + html(profile.age) + '"></label>' +
@@ -100,10 +127,24 @@ function openProfileEditor(profile, opener) {
       profileField('邮箱', 'email', profile.email, 120, 'email', 'email') +
       (profile.role === 'family' ? '<details class="extra-profile"><summary>按需补录家属认证资料</summary>'+profileField('身份证号', 'identity_number', profile.identity_number, 18, 'text', 'off') +
         profileField('居住地', 'residence', profile.residence, 160, 'text', 'street-address') +
-        '<label>婚姻状况<select name="marital_status">' + ['', ...new Set([...familyMaritalStatuses, profile.marital_status].filter(Boolean))].map(v => option(v, v || '请选择')).join('') + '</select></label></details>' : '') +
+        maritalField + '</details>' : '') +
       (profile.role === 'elder' ? profileField('居住服务地址', 'address', profile.address, 160, 'text', 'street-address', true) +
-        profileField('所属片区', 'zone', profile.zone || '长青片区', 40, 'text', 'off') : '')
+        profileField('所属片区', 'zone', profile.zone || '长青片区', 40, 'text', 'off') +
+        '<fieldset class="span elder-private-fields"><legend>详细资料</legend>' +
+        profileField('身份证号', 'identity_number', privateInfo.identity_number, 18, 'text', 'off') +
+        maritalField +
+        (privateInfo.identity_photo ? '<img class="elder-id-preview" alt="已保存的身份证正面照片">' +
+          '<label class="checkbox-inline"><input type="checkbox" name="remove_identity_photo">删除已保存的照片</label>' : '') +
+        '<label>身份证正面照片<input name="identity_photo" type="file" accept="image/jpeg,image/png,image/webp"></label>' +
+        '<p class="muted">请勿在课程公开演示中上传真实身份证照片。</p></fieldset>' :
+        profile.role === 'admin' ? '<label>工号<input value="' + html(profile.employee_number) + '" readonly></label>' : '')
   });
+  if (privateInfo?.identity_photo) {
+    const jpeg = Uint8Array.from(atob(privateInfo.identity_photo), char => char.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([jpeg], {type: 'image/jpeg'}));
+    form.querySelector('.elder-id-preview').src = url;
+    form.closest('dialog').addEventListener('close', () => URL.revokeObjectURL(url), {once: true});
+  }
 }
 
 function openAccountSettings(opener) {
@@ -157,8 +198,9 @@ function profileFrame(active, body) {
   settings.onclick = () => openAccountSettings(settings);
 }
 
-function renderProfile(profile, focus = false) {
-  profileFrame('profile', '<div class="profile-content">' + profileSummary(profile) + '</div>');
+function renderProfile(profile, focus = false, activity = null) {
+  profileFrame('profile', '<div class="profile-content">' + profileSummary(profile) +
+    (activity ? adminActivityPreview(activity) : '') + '</div>');
   const editor = app.querySelector('#edit-profile');
   editor.onclick = () => openProfileEditor(profile, editor);
   if (focus) editor.focus();
@@ -416,11 +458,13 @@ function elderCards(elders) {
 function elderListContent(elders, preview=false) {
   const items=preview?[...elders].sort((a,b)=>Number(b.id)-Number(a.id)).slice(0,3):elders;
   const cards=elderCards(items);
-  return '<section class="family-elder-section"><div class="elder-list-heading"><h2>家人档案与授权 <span class="muted small-meta">共 '+elders.length+' 位</span></h2>' +
+  return '<section class="family-elder-section"><div class="elder-list-heading"><div class="title-with-more"><h2>家人档案与授权</h2>' +
+    (preview ? '<button type="button" class="profile-more-link" data-ui="elders-view">查看更多</button>' : '') +
+    '<span class="muted small-meta">共 '+elders.length+' 位</span></div>' +
     '<div class="flex-wrap-8"><button type="button" class="quiet" id="link-elder" aria-haspopup="dialog">关联已有老人账号</button>' +
     '<button type="button" class="primary" id="add-elder" aria-haspopup="dialog">新增未开通账号的老人</button></div></div>' +
     (cards ? '<div class="elder-grid">' + cards + '</div>' : emptyElderList) +
-    (preview ? '<div class="family-more"><button type="button" class="quiet" data-ui="elders-view">查看更多</button></div>' : '') + '</section>';
+    '</section>';
 }
 function bindElderCards(elders, focusId) {
   const add=app.querySelector('#add-elder'), linkBtn=app.querySelector('#link-elder');
@@ -443,9 +487,10 @@ async function eldersView(focusId) {
 }
 function recentFamilyRecords(data) {
   const rows=data.orders.slice(0,10);
-  return '<section class="panel family-recent"><div class="elder-list-heading"><h2>预约记录</h2><span class="muted">最近 '+rows.length+' 条</span></div>' +
+  return '<section class="panel family-recent"><div class="elder-list-heading"><h2>预约记录</h2><div class="title-with-more"><span class="muted small-meta">最近 '+rows.length+' 条</span>' +
+    '<button class="profile-more-link" type="button" data-ui="family-records-view">查看更多</button></div></div>' +
     (rows.length?'<ul class="family-record-list">'+rows.map(o=>'<li><div><strong>'+html(o.service_name)+'</strong><span class="muted">'+html(elderDisplayName(o))+' · '+recordSlot(o.slot)+' · '+code(o.id)+'</span></div>'+statusPill(o.status, o.outcome)+orderLink(o,'family-profile')+'</li>').join('')+'</ul>':'<p class="workspace-empty">暂无预约记录。</p>') +
-    '<div class="family-more"><button class="quiet" type="button" data-ui="family-records-view">查看更多</button></div></section>';
+    '</section>';
 }
 async function profileView(focus=false) {
   const request=++viewRequest;
@@ -454,7 +499,8 @@ async function profileView(focus=false) {
     if(request!==viewRequest)return;
     resetContent();
     profileFrame('profile','<div class="family-profile-stack">'+profileSummary(profile)+elderListContent(elders,true)+recentFamilyRecords(records)+'</div>');
-    const editor=app.querySelector('#edit-profile');editor.onclick=()=>openProfileEditor(profile,editor);
+    const editor = app.querySelector('#edit-profile');
+    editor.onclick = () => openFamilyProfileDetails(profile, editor);
     bindElderCards(elders);
     if(focus)editor.focus();
     return;
@@ -464,15 +510,33 @@ async function profileView(focus=false) {
     if(request!==viewRequest)return;
     resetContent();
     profileFrame('profile','<div class="elder-profile-stack">'+profileSummary(profile)+elderConsentContent(access)+recentElderRecords(records)+'</div>');
-    const editor=app.querySelector('#edit-profile');editor.onclick=()=>openProfileEditor(profile,editor);
+    const editor=app.querySelector('#edit-profile');editor.onclick=()=>openProfileEditor(profile,editor).catch(err=>toast(err.message));
     const workerSelect=app.querySelector('#elder-brief-form [name="preferred_worker_id"]');
     workerSelect.value=String(access.visit_brief?.preferred_worker_id || '');
     if(focus)editor.focus();
     return;
   }
-  const profile=await api('profile');
+  if (user.role === 'worker') {
+    const [profile, data] = await Promise.all([api('profile'), queryPage('orders', {recent: 1, bucket: 'history'}, 1)]);
+    if (request !== viewRequest) return;
+    resetContent();
+    const records = data.orders.slice(0, 5);
+    profileFrame('profile', '<div class="family-profile-stack">' + profileSummary(profile) +
+      '<section class="panel family-recent"><div class="elder-list-heading"><h2>最近服务记录</h2>' +
+      '<button class="profile-more-link" type="button" data-ui="records-view">查看更多</button></div>' +
+      (records.length ? '<ul class="family-record-list">' + records.map(order =>
+        '<li><div><strong>' + html(order.service_name) + '</strong><span class="muted">' + code(order.id) +
+        ' · ' + recordSlot(order.slot) + '</span></div>' + statusPill(order.status, order.outcome) +
+        orderLink(order, 'worker-profile') + '</li>').join('') + '</ul>' : '<p class="muted">暂无已结束的服务记录。</p>') +
+      '</section></div>');
+    const editor = app.querySelector('#edit-profile');
+    editor.onclick = () => openProfileEditor(profile, editor).catch(err => toast(err.message));
+    if (focus) editor.focus();
+    return;
+  }
+  const [profile, activity] = await Promise.all([api('profile'), user.role === 'admin' ? api('admin/activity') : null]);
   if(request!==viewRequest)return;
-  resetContent();renderProfile(profile,focus);
+  resetContent();renderProfile(profile,focus,activity);
 }
 
 

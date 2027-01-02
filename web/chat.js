@@ -560,5 +560,5 @@ const orderChat = (() => {
     return {stop, readCurrent:()=>{if(active?.ready) refreshMessages(active,true);}};
   }
 
-  return {mount};
+  return {mount, prepareImage};
 })();

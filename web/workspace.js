@@ -27,11 +27,7 @@ function recordsLabel() {
 }
 
 function supportLabel() {
-  return ({admin:'沟通中心',elder:'消息与社区热线',worker:'联系社区调度'})[user.role] || '联系社区管理员';
-}
-
-function serviceInboxLabel(role) {
-  return role === 'family' ? '联系服务人员' : '沟通中心';
+  return '沟通中心';
 }
 
 // Keep the modal's title and exit outside the scrolling area. Move the existing
@@ -59,6 +55,40 @@ function showCareDialog(dialog) {
   dialog.showModal();
 }
 
+const narrowSidebar = matchMedia('(max-width: 760px)');
+const sidebarClosedGroups = new Set();
+let sidebarCollapsed = false;
+let sidebarDrawerOpen = false;
+
+function syncSidebar(focus = false) {
+  const layout = document.querySelector('.workspace-layout');
+  const open = document.querySelector('#sidebar-open');
+  if (!layout) {
+    open.hidden = true;
+    sidebarDrawerOpen = false;
+    return;
+  }
+  const expanded = narrowSidebar.matches ? sidebarDrawerOpen : !sidebarCollapsed;
+  layout.classList.toggle('nav-collapsed', !expanded);
+  layout.classList.toggle('nav-drawer-open', narrowSidebar.matches && expanded);
+  const nav = layout.querySelector('.side-menu');
+  nav.inert = !expanded;
+  open.hidden = expanded;
+  open.setAttribute('aria-expanded', String(expanded));
+  if (focus) (expanded ? nav.querySelector('.sidebar-close') : open).focus();
+}
+
+function setSidebar(expanded) {
+  if (narrowSidebar.matches) sidebarDrawerOpen = expanded;
+  else sidebarCollapsed = !expanded;
+  syncSidebar(true);
+}
+
+narrowSidebar.addEventListener('change', () => { sidebarDrawerOpen = false; syncSidebar(); });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && sidebarDrawerOpen && !document.querySelector('dialog[open]')) setSidebar(false);
+});
+
 function workspaceFrame(active, title, description, body, tools = '', titleControl = '') {
   const chatSvg = lineIcon(
     '<path d="M5 4h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7l-4 3V6a2 2 0 0 1 2-2z"/>' +
@@ -68,71 +98,87 @@ function workspaceFrame(active, title, description, body, tools = '', titleContr
     '<rect x="3" y="10" width="4" height="7" rx="2"/><rect x="17" y="10" width="4" height="7" rx="2"/>' +
     '<path d="M10 20h3"/>');
 
-  let menu;
-  if (user.role === 'elder') {
-    menu = [
-      ['dashboard', '我的服务', '⌂'],
-      ['services', '我要预约', '＋'],
-      ['plans', '周期计划', '↻'],
-      ['support', supportLabel(), supportSvg],
-      ['records', recordsLabel(), '◷'],
-      ['complaints', '保密投诉', '⚑'],
-      ['profile', '个人中心', '♙'],
-    ];
-  } else if (user.role === 'family') {
-    menu = [
-      ['dashboard', '家庭工作台', '⌂'],
-      ['services', '替家人预约', '＋'],
-      ['plans', '周期计划', '↻'],
-      ['inbox', serviceInboxLabel(user.role), chatSvg],
-      ['support', supportLabel(), supportSvg],
-      ['records', recordsLabel(), '◷'],
-      ['complaints', '保密投诉', '⚑'],
-      ['elders', '家人档案与授权', '♥'],
-      ['profile', '个人中心', '♙'],
-    ];
-  } else if (user.role === 'worker') {
-    menu = [
-      ['dashboard', '工作台', '⌂'],
-      ['orders', '我的任务', '▤'],
-      ['schedule', '日程排班', '▦'],
-      ['inbox', serviceInboxLabel(user.role), chatSvg],
-      ['support', supportLabel(), supportSvg],
-      ['records', recordsLabel(), '◷'],
-      ['profile', '个人与资质', '♙'],
-    ];
-  } else {
-    menu = [
-      ['dashboard', '工作台', '⌂'],
-      ['orders', '服务办理', '▤'],
-      ['proxy', '电话/窗口代录', '☎'],
-      ['schedule', '日程排班', '▦'],
-      ['plans', '周期计划', '↻'],
-      ['feedback', '服务反馈', '☆'],
-      ['complaints', '保密投诉处理', '⚑'],
-      ['support', supportLabel(), supportSvg],
-      ['records', recordsLabel(), '◷'],
-      ['profile', '个人中心', '♙'],
-    ];
-  }
-
-  if(user.role!=='worker')menu.splice(-1,0,['report',user.role==='admin'?'运营与对账':'费用与关怀','▥']);
-  if(user.role==='elder' && active==='inbox')active='support';
+  const groups = {
+    admin: [
+      ['用户服务', [['orders', '服务办理', '▤'], ['proxy', '电话/窗口代录', '☎']]],
+      ['人员安排', [['schedule', '日程排班', '▦'], ['attendance', '人员考勤', '✓'], ['plans', '周期计划', '↻']]],
+      ['服务反馈', [['feedback', '服务评价', '☆'], ['complaints', '投诉处理', '⚑'], ['suggestions', '服务建议', '✎']]],
+      ['其它', [['support', '沟通中心', supportSvg], ['records', recordsLabel(), '◷'], ['report', '社区运营', '▥']]],
+    ],
+    elder: [
+      ['用户服务', [['services', '我要预约', '＋'], ['plans', '周期计划', '↻'], ['records', recordsLabel(), '◷']]],
+      ['服务反馈', [['complaints', '保密投诉', '⚑'], ['suggestions', '服务建议', '✎']]],
+      ['其它', [['support', '沟通中心', supportSvg]]],
+    ],
+    family: [
+      ['用户服务', [['services', '替家人预约', '＋'], ['plans', '周期计划', '↻'], ['records', recordsLabel(), '◷']]],
+      ['人员安排', [['elders', '家人档案与授权', '♥']]],
+      ['服务反馈', [['complaints', '保密投诉', '⚑'], ['suggestions', '服务建议', '✎']]],
+      ['其它', [['support', '沟通中心', supportSvg]]],
+    ],
+    worker: [
+      ['用户服务', [['orders', '我的任务', '▤'], ['records', recordsLabel(), '◷']]],
+      ['人员安排', [['schedule', '日程排班', '▦']]],
+      ['其它', [['support', '沟通中心', supportSvg]]],
+    ],
+  };
+  if (active === 'inbox') active = 'support';
+  const accountKey = user.role + ':' + user.id;
+  const link = ([key, label, icon]) => '<button class="side-link" data-ui="' + key + '-view"' +
+    (key === active ? ' aria-current="page"' : '') + '><span class="side-icon" aria-hidden="true">' + icon +
+    '</span><span>' + html(label) + '</span></button>';
+  const home = ({elder: '我的服务', family: '家庭工作台'})[user.role] || '工作台';
+  const menu = link(['dashboard', home, '⌂']) + groups[user.role].map(([name, links]) => {
+    const key = accountKey + ':' + name;
+    return '<details class="side-group" data-side-group="' + html(key) + '"' +
+      (sidebarClosedGroups.has(key) ? '' : ' open') + '><summary><span>' + name +
+      '</span><span class="side-group-count"></span></summary><div>' + links.map(link).join('') + '</div></details>';
+  }).join('') + link(['assistant', 'AI助手', chatSvg]) + link(['profile', '个人中心', '♙']);
   app.classList.add('workspace-shell');
-  app.innerHTML = '<div class="workspace-layout" data-role="' + html(user.role) + '" data-view="' + active + '"><nav class="side-menu" aria-label="功能导航">' +
-    '<div class="side-role">' + html(roleLabels[user.role]) + '</div>' +
-    menu.map(([key, label, icon]) => '<button class="side-link" data-ui="' + key + '-view"' +
-      (key === active ? ' aria-current="page"' : '') + '><span class="side-icon" aria-hidden="true">' + icon +
-      '</span><span>' + html(label) + '</span></button>').join('') + '</nav>' +
+  app.innerHTML = '<div class="workspace-layout" data-role="' + html(user.role) + '" data-view="' + active + '"><button type="button" class="sidebar-scrim" aria-label="关闭侧栏" tabindex="-1"></button>' +
+    '<nav id="workspace-navigation" class="side-menu" aria-label="功能导航">' +
+    '<div class="side-role"><span>' + html(roleLabels[user.role]) + '</span>' +
+    '<button type="button" class="sidebar-close" aria-label="收起侧栏" title="收起侧栏" aria-controls="workspace-navigation" aria-expanded="true">‹</button></div>' +
+    menu + '</nav>' +
     '<div class="workspace-main">' + (title ? '<div class="workspace-heading"><div>' +
       (titleControl ? '<div class="workspace-title"><h1>' + html(title) + '</h1>' + titleControl + '</div>' : '<h1>' + html(title) + '</h1>') +
       (description ? '<p>' + html(description) + '</p>' : '') + (tools ? '<div class="heading-actions">' + tools + '</div>' : '') + '</div>' +
       (active === 'dashboard' ? '<div class="dashboard-visual" aria-hidden="true"></div>' : '') + '</div>' : '') + body + '</div></div>';
+  for (const group of app.querySelectorAll('.side-group')) {
+    group.addEventListener('toggle', () => {
+      if (!group.isConnected) return;
+      const key = group.dataset.sideGroup;
+      if (group.open) sidebarClosedGroups.delete(key);
+      else sidebarClosedGroups.add(key);
+    });
+  }
+  sidebarDrawerOpen = false;
+  syncSidebar();
+  document.querySelector('#sidebar-open').onclick = () => setSidebar(true);
+  app.querySelector('.sidebar-close').onclick = () => setSidebar(false);
+  app.querySelector('.sidebar-scrim').onclick = () => setSidebar(false);
+  app.querySelector('#resident-contact-mode')?.addEventListener('change', async event => {
+    const mode = event.target.value;
+    try {
+      if (mode === 'general') {
+        await supportView();
+      } else {
+        inboxArea = mode === 'visit' ? 'inbox' : 'support';
+        inboxFilters = {};
+        inboxPage = 1;
+        inboxSelection = null;
+        await inboxView();
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  });
   updateBadges();
   if(!title && current) window.scrollTo(0,0);
 }
 
 function resetContent() {
+  if (app.querySelector('.assistant-layout')) elderSpeech.stop();
   stopOrderChat();
   current = action = null;
 }
@@ -170,7 +216,8 @@ function queueItems(items, from, empty = '当前暂无待处理的服务单。')
     '</span></div><div class="queue-name"><strong>' + html(o.service_name) +
     (o.priority && o.priority !== 'normal' ? ' <span class="tag-chip warn">' + html(catalog.priorities[o.priority] || o.priority) + '</span>' : '') +
     '</strong><span>' +
-    code(o.id) + ' · ' + html(o.elder_name) + (o.worker_name ? ' · ' + html(o.worker_name) : '') +
+    code(o.id) + ' · ' + html(withoutDemoLabel(o.elder_name)) + (o.worker_name ? ' · ' + html(o.worker_name) : '') +
+    (o.dispatch_due ? ' · 待人工派单' : '') + (o.latest_admin ? ' · 经办：' + html(o.latest_admin) : '') +
     (o.visit_code ? ' · 核验码 ' + html(o.visit_code) : '') +
     '</span></div>' + statusPill(o.status, o.outcome) + orderLink(o, from) + '</li>').join('') + '</ul>' :
     '<p class="workspace-empty">' + html(empty) + '</p>';
@@ -220,9 +267,10 @@ async function dashboard() {
       ['待确认家属授权', data.pending_consents || 0, 'consents-view'],
     ];
     actions = [
-      ['我要预约上门服务', '点选服务大卡片，免费/补贴价格提前看清。', 'services-view'],
+      ['我要预约上门服务', '查看服务范围并选择预约时间。', 'services-view'],
       ['管理谁可以帮我代办', '亲自同意、收紧或撤回家属的代约与健康查看权限。', 'consents-view'],
-      ['独立保密投诉', '如遇服务不满可独立反映，对服务人员严格保密。', 'complaints-view'],
+      ['保密投诉', '向社区反映服务问题。', 'complaints-view'],
+      ['服务建议', '提交服务或产品改进建议。', 'suggestions-view'],
     ];
     const nextCodeOrder = data.visits?.[0];
     const voiceSummary = user.name + '您好。您当前有' + active + '条正在办理的服务，今日预约' + data.today_total + '条。' +
@@ -243,10 +291,11 @@ async function dashboard() {
       ['今日预约', data.today_total, 'today-orders'],
     ];
     actions = [
-      ['替家人预约服务', '提前查看服务边界、补贴费用并可设周期计划。', 'services-view'],
+      ['替家人预约服务', '查看服务范围并为家人安排预约。', 'services-view'],
       ['管理家人档案与安全卡', '维护老人门禁、行动能力与沟通习惯，或关联老人账号。', 'elders-view'],
       ['查看周期计划', '管理固定频次的助餐、助洁和探访安排。', 'plans-view'],
-      ['保密投诉与维权', '提交服务异议并追踪社区独立处理进度。', 'complaints-view'],
+      ['保密投诉', '向社区反映服务问题。', 'complaints-view'],
+      ['服务建议', '提交服务或产品改进建议。', 'suggestions-view'],
     ];
     primaryBtn = '<button class="primary" data-ui="services-view">替家人预约</button>';
   }
@@ -273,12 +322,10 @@ function servicesView() {
   const cards = catalog.services.map(service => '<button type="button" class="service-card" data-ui="book-service" data-service="' +
     service.id + '" aria-haspopup="dialog" aria-label="' + (service.custom ? '其它，填写自定义服务需求' : '预约' + html(service.name)) + '">' +
     '<strong class="service-card-title">' + html(service.name) + '</strong>' +
-    '<div class="service-meta-row"><span class="tag-chip">' + html(service.coverage_type || '社区服务') + '</span>' +
-    '<span class="tag-chip info">' + html(service.price_hint || '') + '</span></div>' +
     '<span class="service-card-description">' + html(service.description) + '</span>' +
     '<span class="service-card-action">' + (service.custom ? '填写服务需求' : '预约 ' + html(service.name)) + '</span></button>').join('');
   const desc = user.role === 'elder'
-    ? '点击卡片直接为自己预约，每项服务均提前标明补贴标准与服务范围。如遇身体急症请点顶部红色「紧急求助」。'
+    ? '点击卡片直接为自己预约，可提前查看各项目的服务范围。如遇身体急症请点顶部红色「紧急求助」。'
     : '请选择所需服务，并为已获授权的家人提交申请。';
   workspaceFrame('services', user.role === 'elder' ? '我要预约上门服务' : '替家人预约上门服务', desc,
     '<div class="service-search"><label>搜索服务项目<input type="search" id="service-search" ' +
@@ -291,7 +338,7 @@ function servicesView() {
     let visible = false;
     serviceCards.forEach((card, index) => {
       const service = catalog.services[index];
-      card.hidden = !((service.name + ' ' + service.description + ' ' + (service.coverage_type || '')).toLocaleLowerCase().includes(value));
+      card.hidden = !((service.name + ' ' + service.description).toLocaleLowerCase().includes(value));
       if (!card.hidden) visible = true;
     });
     app.querySelector('#service-empty').hidden = visible;
@@ -369,7 +416,7 @@ function setInboxConversation(selection, onRead) {
     contact: selection.contact, subtitle: code(selection.oid) + ' · ' + selection.service + '（老人、授权家属与服务人员三方协同）',
     orderId: selection.oid, area: inboxArea
   });
-  mountChatTools(pane,selection);
+  mountChatTools(pane);
   const chat = orderChat.mount(pane.querySelector('.chat-panel'), 'orders/' + selection.oid + '/chat', {
     api, escape: html, openFirst: true, initialThread: selection.key, headingLabel: selection.contact, readOnOpen: true, onRead
   });
@@ -397,8 +444,8 @@ async function inboxView(orderId, key) {
     };
     else if (orderId) toast('当前服务单的对话暂不可用。');
   }
-  workspaceFrame(inboxArea, support ? supportLabel() : serviceInboxLabel(user.role), support ? '' : '服务人员接单后，老人本人、授权家属与服务人员可在此三方沟通。',
-    (support ? supportTabs('orders') : user.role==='elder'?supportTabs('visit'):'') + '<div class="inbox-layout visit-inbox"><section class="panel inbox-sidebar"><form id="inbox-filter">' +
+  workspaceFrame(inboxArea, support ? supportLabel() : '沟通中心', support ? '' : '服务人员接单后，老人本人、授权家属与服务人员可在此三方沟通。',
+    (support ? supportTabs('orders') : supportTabs('visit')) + '<div class="inbox-layout visit-inbox"><section class="panel inbox-sidebar"><form id="inbox-filter">' +
     '<label>查找对话<input name="keyword" maxlength="60" placeholder="搜索单号、服务或人员" value="' + html(inboxFilters.keyword || '') +
     '"></label><div class="inbox-filters"><label class="checkbox"><input type="checkbox" name="unread" value="1"' +
     (inboxFilters.unread ? ' checked' : '') + '>只看未读</label><button class="quiet">查找</button></div>' +
@@ -428,11 +475,18 @@ async function inboxView(orderId, key) {
 }
 
 function supportTabs(active) {
+  if (isResidentRole(user.role)) {
+    const choices = [['visit', '联系服务人员'], ['general', '咨询管理员'], ['orders', '服务单沟通']];
+    return '<div class="contact-mode"><label>沟通方式<select id="resident-contact-mode">' +
+      choices.map(([key, title]) => '<option value="' + key + '"' + (key === active ? ' selected' : '') + '>' +
+        title + '</option>').join('') + '</select></label></div>';
+  }
   return '<nav class="profile-tabs" aria-label="社区联系导航">' +
-    (user.role==='elder'?'<button class="quiet" data-ui="inbox-view"'+(active==='visit'?' aria-current="page"':'')+'>联系服务人员</button>':'') +
+    (user.role === 'worker' ? '<button class="quiet" data-ui="inbox-view"' +
+      (active === 'visit' ? ' aria-current="page"' : '') + '>服务对话</button>' : '') +
     '<button class="quiet" data-ui="support-view"' + (active === 'general' ? ' aria-current="page"' : '') + '>在线咨询</button>' +
     '<button class="quiet" data-ui="support-orders"' + (active === 'orders' ? ' aria-current="page"' : '') + '>服务单沟通</button>' +
-    (user.role==='elder'?'<button class="quiet" data-global="public-guide">社区热线与公示</button>':'')+'</nav>';
+    '<button class="quiet" data-ui="team-view"' + (active === 'team' ? ' aria-current="page"' : '') + '>派单工作群</button></nav>';
 }
 
 const supportRoleNames = { elder: '老人', family: '家属', worker: '服务人员' };
@@ -450,7 +504,7 @@ async function supportView() {
   workspaceFrame('support', supportLabel(), '', supportTabs('general') + roleTabs +
     '<div class="inbox-layout visit-inbox support-inbox"><section class="panel inbox-sidebar">' +
     (admin ? '<label for="support-search">查找联系人</label><input id="support-search" type="search" maxlength="60" placeholder="输入联系人姓名">' :
-      '<h2>在线咨询</h2>') + '<div class="inbox-results"></div>' +
+      (isResidentRole(user.role) ? '<h2>咨询管理员</h2>' : '<h2>在线咨询</h2>')) + '<div class="inbox-results"></div>' +
     (admin ? '<nav class="inbox-pagination" aria-label="咨询联系人分页"><button class="quiet" type="button" data-contact-page="-1" aria-label="上一页联系人">‹</button>' +
       '<span aria-live="polite"></span><button class="quiet" type="button" data-contact-page="1" aria-label="下一页联系人">›</button></nav>' : '') +
     '</section><div class="inbox-conversation support-conversation"></div></div>');
@@ -478,7 +532,7 @@ async function supportView() {
       '<button type="button" class="inbox-item" data-ui="support-contact" data-support-id="' + item.id +
       '" aria-pressed="' + (pane.dataset.accountId === String(item.id)) + '">' +
       '<span class="chat-avatar" aria-hidden="true">' + chatInitial(item.name) + '</span><span class="inbox-entry">' +
-      '<span class="inbox-item-head"><strong>' + html(item.name) + (item.role_label ? ' · ' + html(item.role_label) : '') + '</strong>' +
+      '<span class="inbox-item-head"><strong>' + html(item.name) + (isResidentRole(user.role) && item.role_label ? ' · ' + html(item.role_label) : '') + '</strong>' +
       (item.unread ? '<span class="chat-badge">' + item.unread + ' 条未读</span>' : '') + '</span>' +
       '<span class="inbox-preview">' + html(item.preview || '暂无消息') + '</span></span></button>').join('') ||
       '<p class="workspace-empty">' + (admin ? (keyword ? '没有找到匹配的' : '暂无可联系的') + supportRoleNames[role] + '。' : '暂无在线咨询。') + '</p>';
@@ -555,7 +609,9 @@ async function dailySchedule() {
     if(hideFree&&!slot.length)return '';
     return '<li class="schedule-slot"><time>' + hour + '</time><div>' +
       (slot.length ? slot.map(o => '<div class="schedule-appointment"><div><strong>' + html(o.service_name) + '</strong><span>' +
-        code(o.id) + ' · ' + html(o.elder_name) + '（' + html(o.elder_zone || '') + '）· ' + html(o.worker_name) + '</span></div>' + statusPill(o.status, o.outcome) +
+        code(o.id) + ' · ' + html(withoutDemoLabel(o.elder_name)) + '（' + html(o.elder_zone || '') + '）· ' + html(o.worker_name) + '</span>' +
+        (o.schedule_actor ? '<span class="muted">排班记录：' + html(o.schedule_actor) + '</span>' : '') +
+        '</div>' + statusPill(o.status, o.outcome) +
         orderLink(o, 'schedule') + '</div>').join('') : '<span class="muted">暂无安排</span>') + '</div></li>';
   }).join('');
   const description = user.role === 'admin' ? '按预约日期查看片区排班。待审核或待派单的服务可从待安排列表进入智能派单。'

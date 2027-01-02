@@ -16,7 +16,6 @@ const scopeList = (v) =>
     .join('') +
   '</span>';
 const todayBJ = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
-const money = (n) => (n == null ? '—' : '¥' + (n / 100).toFixed(2));
 const careBtn = (label, key, id = '', style = 'quiet') =>
   '<button type="button" class="' +
   style +
@@ -34,15 +33,14 @@ async function updateBadges() {
   const nav = app.querySelector('.side-menu');
   if (!nav || !user) return;
   const seq = ++badgeSeq,
-    admin = user.role === 'admin',
-    worker = user.role === 'worker';
+    admin = user.role === 'admin';
   try {
     const [w, visit, support, contacts, alerts, replies] = await Promise.all([
       api('workspace'),
       admin ? null : api('inbox?unread=1'),
       api('support/orders?unread=1'),
       api('support/accounts'),
-      worker ? [] : api('care/alerts'),
+      admin ? api('care/alerts') : [],
       isResidentRole(user.role) ? api('complaints?status=resolved') : null,
     ]);
     if (!nav.isConnected || seq !== badgeSeq) return;
@@ -50,8 +48,14 @@ async function updateBadges() {
       const btn = nav.querySelector('[data-ui="' + name + '-view"]');
       if (!btn) return;
       btn.querySelector('.nav-count')?.remove();
-      if (n > 0) btn.insertAdjacentHTML('beforeend', '<span class="nav-count">' + n + '</span>');
+      if (n > 0) btn.insertAdjacentHTML('beforeend', '<span class="nav-count"' +
+        (name === 'team' ? ' aria-label="' + n + ' 张未读待接工单"' : '') + '>' + n + '</span>');
     };
+    const groupTab = app.querySelector('.profile-tabs [data-ui="team-view"]');
+    if (groupTab) {
+      groupTab.querySelector('.nav-count')?.remove();
+      if (w.dispatch_unread) groupTab.insertAdjacentHTML('beforeend', '<span class="nav-count">' + w.dispatch_unread + '</span>');
+    }
     add('orders', admin ? (w.counts.pending || 0) + (w.counts.approved || 0) : w.counts.assigned);
     add('complaints', admin ? w.open_complaints : replies?.complaints.filter((x) => !x.answer).length);
     add('proxy', w.pending_verify);
@@ -60,17 +64,27 @@ async function updateBadges() {
       'support',
       support.unread_threads +
         contacts.reduce((n, c) => n + (c.unread || 0), 0) +
-        (user.role === 'elder' ? visit.unread_threads : 0),
+        (visit?.unread_threads || 0) + (w.dispatch_unread || 0),
     );
+    for (const group of nav.querySelectorAll('.side-group')) {
+      group.querySelector('.side-group-count').textContent =
+        [...group.querySelectorAll('.nav-count')].reduce((total, badge) => total + Number(badge.textContent), 0) || '';
+    }
     const count = alerts.filter((x) => !x.recent[0].followup).length;
     add('report', count);
     const top = app.querySelector('#care-alert');
-    if (top)
-      top.innerHTML = count
+    if (top) {
+      const markup = (admin && w.dispatch_due ? '<div class="dispatch-alert"><strong>' + w.dispatch_due +
+        ' 张工单超时无人接单</strong><button class="primary" data-ui="manual-dispatch-view">进入人工派单队列</button></div>' : '') + (count
         ? '<div class="duplicate-alert">有 ' +
           count +
           ' 位老人需要联系复评。<button class="text-button" data-ui="report-view">查看观察记录</button></div>'
-        : '';
+        : '');
+      if (top.dataset.rendered !== markup) {
+        top.innerHTML = markup;
+        top.dataset.rendered = markup;
+      }
+    }
   } catch (err) {
     console.warn('待办刷新失败', err.message);
   }
@@ -268,7 +282,6 @@ function mountSlots(form) {
       );
       if (token !== seq || !area.isConnected) return;
       const now = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16);
-      const q = res.quota;
       const hours = Array.from(hour.options, (o) => o.value);
       const group = (label, times) =>
         '<strong>' +
@@ -276,13 +289,12 @@ function mountSlots(form) {
         '</strong><div class="slot-grid">' +
         times
           .map((t) => {
+            const past = date.value + 'T' + t <= now;
             const cause = res.occupied.includes(t)
               ? '已有预约'
               : res.full.includes(t)
                 ? '已约满'
-                : date.value + 'T' + t <= now
-                  ? '已过时'
-                  : '';
+                : '';
             const warn = res.warnings[t];
             return (
               '<button type="button" class="quiet ' +
@@ -290,28 +302,16 @@ function mountSlots(form) {
               '" data-time="' +
               t +
               '" ' +
-              (cause ? 'disabled' : '') +
+              (past || cause ? 'disabled' : '') +
               '>' +
               t +
-              '<small>' +
-              (cause || (warn ? '勿扰提醒' : '可选')) +
-              '</small></button>'
+              (past ? '' : '<small>' + (cause || (warn ? '勿扰提醒' : '可选')) + '</small>') +
+              '</button>'
             );
           })
           .join('') +
         '</div>';
       body.innerHTML =
-        (q
-          ? '<p class="transparency-card">本' +
-            q.period +
-            '免费额度剩余 ' +
-            q.left +
-            ' / ' +
-            q.limit +
-            ' 次（含已预约占用）' +
-            (!q.left ? '。请换期或联系社区确认自费价格。' : '') +
-            '</p>'
-          : '') +
         group('上午', hours.slice(0, 4)) +
         group('下午', hours.slice(4)) +
         '<p class="warn-text"></p>';
@@ -331,7 +331,7 @@ function mountSlots(form) {
           ? hour.value
           : available.find((x) => !res.warnings[x]) || available[0] || '',
       );
-      submit.disabled = !available.length || q?.left === 0;
+      submit.disabled = !available.length;
       body.onclick = (e) => {
         const b = e.target.closest('button:enabled');
         if (b) {
@@ -363,7 +363,7 @@ function complaintFilter() {
       ['open', '待受理'],
       ['investigating', '核查中'],
       ['due', '即将逾期及超期'],
-      ['resolved', '已办结'],
+      ['resolved', catalog.complaint_status.resolved],
     ]
       .map(([k, v]) => option(k, v))
       .join('') +
@@ -412,13 +412,9 @@ function planCalendar(p) {
       (oid ? orderLink({ id: oid }, 'plans', code(oid)) : careBtn('调整', 'change', p.id + '|' + slot)) +
       '</div>';
   }
-  return (
-    '<details class="care-details"><summary>未来 14 天排期与请假</summary>' +
-    (out || '暂无排期') +
-    '</details>'
-  );
+  return out || '<p class="muted">暂无排期</p>';
 }
-function mountChatTools(pane, selection) {
+function mountChatTools(pane) {
   const form = pane.querySelector('.chat-form');
   const phrases = {
     worker: ['我已在楼下', '请核对来访码'],
@@ -432,66 +428,6 @@ function mountChatTools(pane, selection) {
       innerHTML: phrases.map((t) => careBtn(t, 'phrase')).join(''),
     }),
   );
-  if (!selection?.key.startsWith('visit-')) return;
-  const region = document.createElement('div');
-  region.className = 'chat-cards';
-  form.before(region);
-  api('orders/' + selection.oid + '?summary=1')
-    .then((o) => {
-      if (region.isConnected) region.innerHTML = cardPanel(o, true);
-    })
-    .catch(() => {});
-}
-function cardPanel(o, chat = false) {
-  if (!o.cards) return '';
-  const open = ['accepted', 'submitted'].includes(o.status) && o.outcome !== 'failed';
-  const add = user.role === 'worker' && open;
-  if (!add && !o.cards.length) return '';
-  return (
-    '<div class="' +
-    (chat ? '' : 'panel') +
-    '">' +
-    (add ? careBtn('现场加项 / 代买单', 'card', o.id) : '') +
-    o.cards
-      .map(
-        (c) =>
-          '<div class="charge" data-order-card="' +
-          o.id +
-          '"><strong>#' +
-          c.id +
-          ' ' +
-          html(c.kind) +
-          ' · ' +
-          money(c.cents) +
-          '</strong> ' +
-          html(c.description) +
-          ' ' +
-          (c.photo ? careBtn('查看小票', 'photo', c.id) : '') +
-          (c.disputed
-            ? ' 有异议，未计费'
-            : c.accepted_by
-              ? ' 已确认'
-              : isResidentRole(user.role) && open
-                ? careBtn('核对并确认', 'acceptCard', c.id) + careBtn('有异议', 'dispute', c.id)
-                : open
-                  ? ' 待确认'
-                  : ' 未确认') +
-          '</div>',
-      )
-      .join('') +
-    '</div>'
-  );
-}
-async function compressReceipt(file) {
-  if (!file || !file.size || file.size > 12 * 1024 * 1024) throw new Error('请选择小于 12 MB 的小票图片。');
-  const image = await createImageBitmap(file);
-  const canvas = document.createElement('canvas'),
-    scale = Math.min(1, 1280 / Math.max(image.width, image.height));
-  canvas.width = image.width * scale;
-  canvas.height = image.height * scale;
-  canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-  image.close();
-  return canvas.toDataURL('image/jpeg', 0.82).split(',')[1];
 }
 function editor(button, title, fields, confirm, save) {
   const form = openProfileDialog(button, { title, fields, formId: 'care-edit', confirm });
@@ -512,15 +448,6 @@ function editor(button, title, fields, confirm, save) {
   };
   return form;
 }
-async function refreshCard(button, oid) {
-  const region = button.closest('.chat-cards');
-  const o = await api('orders/' + oid + (region ? '?summary=1' : ''));
-  if (region) region.innerHTML = cardPanel(o, true);
-  else if (current?.id === o.id) {
-    current = o;
-    detail();
-  }
-}
 function receiptPrint() {
   const o = current,
     receipt = document.createElement('section');
@@ -532,13 +459,13 @@ function receiptPrint() {
     html(o.source_channel_label) +
     '</p><hr>' +
     '<p>服务对象　' +
-    html(o.elder_name) +
+    html(elderDisplayName(o)) +
     '</p><p>服务项目　' +
     html(o.service_name) +
     '</p><p>服务时间　' +
     localSlot(o.slot) +
-    '</p><p>费用说明　' +
-    html(o.price_hint) +
+    '</p><p>服务时长　' +
+    o.duration_hours + ' 小时' +
     '</p><p>办理状态　' +
     html(o.outcome === 'failed' ? '未履约' : catalog.status[o.status]) +
     '</p><hr><p>经办人　' +
@@ -662,7 +589,7 @@ async function careClick(b) {
                   ? slot
                   : fields.day + 'T' + fields.hour,
           });
-          await recurringPlansView();
+          await recurringPlansView(pid);
         },
       );
       form.elements.mode.onchange = () =>
@@ -674,74 +601,6 @@ async function careClick(b) {
       t.value = b.textContent;
       t.dispatchEvent(new Event('input', { bubbles: true }));
       t.focus();
-      break;
-    }
-    case 'card': {
-      const form = editor(
-        b,
-        '发起现场确认',
-        '<label>类型<select name="kind"><option>代买预估</option><option>代买小票</option><option>现场加项</option></select></label>' +
-          field('description', '项目与数量', 'text', 'required maxlength="120"') +
-          field('amount', '金额（元）', 'number', 'min="0" max="9999.99" step="0.01" required') +
-          field('photo', '小票图片（请遮挡个人信息）', 'file', 'accept="image/jpeg,image/png,image/webp"'),
-        '发送给住户',
-        async (f) => {
-          const receipt = f.kind === '代买小票' ? await compressReceipt(f.photo) : '';
-          await api('orders/' + id + '/card', {
-            kind: f.kind,
-            cents: Math.round(Number(f.amount) * 100),
-            description: f.description,
-            receipt,
-          });
-          await refreshCard(b, id);
-        },
-      );
-      form.elements.kind.onchange = () => {
-        form.elements.photo.closest('label').hidden = form.elements.kind.value !== '代买小票';
-      };
-      form.elements.kind.onchange();
-      break;
-    }
-    case 'photo': {
-      const data = await api('orders/' + b.closest('[data-order-card]').dataset.orderCard + '?receipt=' + id);
-      const image = new Image();
-      image.alt = '购物小票';
-      image.src = URL.createObjectURL(
-        new Blob([Uint8Array.from(atob(data.image), (x) => x.charCodeAt(0))], { type: 'image/jpeg' }),
-      );
-      const dialog = openV2Dialog('小票明细', '<div class="charge"></div>', b);
-      dialog.querySelector('.charge').append(image);
-      dialog.addEventListener('close', () => URL.revokeObjectURL(image.src));
-      break;
-    }
-    case 'subsidy': {
-      const month = app.querySelector('#care-month').value;
-      editor(
-        b,
-        '登记 ' + month + ' 的补贴资格',
-        '<p>按社区线下核实结果录入。仅用于本月演示对账。</p><label>资格状态<select name="status"><option>待核实</option><option>符合</option><option>不符合</option></select></label>',
-        '确认登记',
-        async (f) => {
-          await api('care/subsidy', { id: Number(id), month, status: f.status });
-          await reportView(month);
-        },
-      );
-      break;
-    }
-    case 'dispute':
-    case 'acceptCard': {
-      const oid = b.closest('[data-order-card]').dataset.orderCard;
-      const dispute = b.dataset.care === 'dispute';
-      if (
-        !confirm(
-          dispute
-            ? '确认对这笔费用提出异议？该笔费用将不计入账单。'
-            : '确认项目和金额无误？此操作只记录核对结果，不会扣款。',
-        )
-      )
-        return;
-      await api('orders/' + oid + '/card', { card_id: Number(id), dispute });
-      await refreshCard(b, oid);
       break;
     }
     case 'follow':
@@ -815,40 +674,41 @@ function statBars(title, items) {
   );
 }
 const ratio = (n, total) => (total ? (((n || 0) * 100) / total).toFixed(1) + '%' : '—');
-async function reportView(month = todayBJ().slice(0, 7)) {
-  const ticket = ++viewRequest,
-    admin = user.role === 'admin';
-  const [data, alerts] = await Promise.all([api('care/report?month=' + month), api('care/alerts')]);
+function qualityReportLink(chart) {
+  return '<button type="button" class="quiet" data-ui="report-view" data-quality="' + chart + '">查看社区运营图表</button>';
+}
+
+function qualityChart(key, title, labels, counts) {
+  const rows = labels.map(([value, label]) => [label, counts[value] || 0]);
+  const max = Math.max(1, ...rows.map(([, count]) => count));
+  return '<section class="panel quality-chart" id="quality-' + key + '" tabindex="-1"><h3>' + title + '</h3>' +
+    (rows.some(([, count]) => count) ? '' : '<p class="muted">本月暂无记录。</p>') +
+    '<ul>' + rows.map(([label, count]) => '<li><span>' + html(label) + '</span>' +
+      '<meter aria-hidden="true" min="0" max="' + max + '" value="' + count + '"></meter><strong>' + count + '</strong></li>').join('') +
+    '</ul></section>';
+}
+
+function qualityCharts(quality) {
+  const categories = ['产品建议', '服务建议', '其他建议'];
+  return '<section class="quality-overview"><h2>服务质量</h2><p class="muted">按提交月份统计，投诉以当前办理状态展示。</p>' +
+    '<div class="quality-grid">' +
+    qualityChart('ratings', '服务反馈评分', [5, 4, 3, 2, 1].map(rating => [rating, rating + ' 分']), quality.ratings) +
+    qualityChart('complaints', '投诉办理状态', Object.entries(catalog.complaint_status), quality.complaints) +
+    qualityChart('suggestions', '服务建议类别', categories.map(category => [category, category]), quality.suggestions) +
+    '</div></section>';
+}
+
+async function reportView(month = todayBJ().slice(0, 7), chart = '') {
+  if (user.role !== 'admin') return;
+  const ticket = ++viewRequest;
+  const [data, alerts, quality] = await Promise.all([
+    api('care/report?month=' + month), api('care/alerts'), api('service-quality?month=' + month),
+  ]);
   if (ticket !== viewRequest) return;
   resetContent();
-  const { bills, people } = data,
+  const { bills } = data,
     closed = bills.filter((x) => x.final),
     open = bills.filter((x) => !terminalStatuses.includes(x.status));
-  const sum = (key) => closed.reduce((n, b) => n + (b[key] || 0), 0);
-  const columns = [
-    '单号',
-    '服务时间',
-    '服务对象',
-    '服务项目',
-    '状态',
-    '补贴资格',
-    '个人服务费',
-    '已知补贴',
-    '票据及加项',
-    '计费说明',
-  ];
-  const ledger = bills.map((b) => [
-    code(b.id),
-    b.slot.replace('T', ' '),
-    b.elder,
-    b.name,
-    b.outcome === 'failed' ? '未履约' : catalog.status[b.status],
-    b.subsidy,
-    money(b.net),
-    money(b.grant),
-    money(b.extra),
-    b.price_hint,
-  ]);
   const trendHead = ['月份', '申请数', '退单率', '改派率', '当前超时率'];
   const trend =
     data.trend?.map((x) => [x.m, x.n, ratio(x.declined, x.n), ratio(x.changed, x.n), ratio(x.late, x.n)]) ||
@@ -877,15 +737,12 @@ async function reportView(month = todayBJ().slice(0, 7)) {
           .join('') +
         (item.followup
           ? '<p>' + html(item.followup) + '</p>'
-          : admin
-            ? careBtn('登记跟进', 'follow', item.order_id)
-            : '') +
+          : careBtn('登记跟进', 'follow', item.order_id)) +
         '</article>'
       );
     })
     .join('');
-  const metrics = admin
-    ? '<div class="report-panel">' +
+  const metrics = '<div class="report-panel">' +
       statBars(
         '服务需求排行',
         bills.map((b) => b.name),
@@ -926,84 +783,31 @@ async function reportView(month = todayBJ().slice(0, 7)) {
             '</p>',
         )
         .join('') +
-      '</section>'
-    : '';
-  const costs =
-    '<section class="panel"><div class="care-row"><h2>服务账单 · ' +
-    bills.length +
-    ' 单</h2>' +
-    (admin ? '<button class="quiet" id="export-ledger">导出对账明细</button>' : '') +
-    '</div>' +
-    '<p>仅汇总已全部完成的订单。服务费按演示目录估算，未列明的补贴或自费价格显示为“—”，需社区核实。票据仅计入已确认的实付及加项，预估不重复计入。</p>' +
-    '<div class="report-panel">' +
-    [
-      ['个人服务费', sum('net')],
-      ['可计算补贴', sum('grant')],
-      ['已确认票据及加项', sum('extra')],
-    ]
-      .map(([name, n]) => '<div class="charge">' + name + '<div class="amount">' + money(n) + '</div></div>')
-      .join('') +
-    '</div>' +
-    (ledger.length ? careTable(columns, ledger) : '当月没有可显示的服务单。') +
-    '</section>';
+      '</section>';
   workspaceFrame(
     'report',
-    admin ? '社区运营与费用对账' : '费用与关怀',
+    '社区运营',
     '按服务时间查看月度记录。观察提醒展示当前情况，不随月份变化。',
     '<div class="care-row"><label>统计月份<input id="care-month" type="month" value="' +
       month +
       '"></label></div>' +
+      qualityCharts(quality) +
       (reminders
         ? '<section class="panel"><h2>复评提醒</h2><p>连续两次记录变化或最近三次中有两次无人应门时提醒，仅用于安排回访。</p>' +
           reminders +
           '</section>'
         : '') +
-      (admin
-        ? '<section class="panel"><details class="care-details"><summary>本月补贴资格核实</summary>' +
-          people
-            .map(
-              (e) =>
-                '<div class="care-row">' +
-                html(e.name) +
-                ' · ' +
-                html(e.subsidy) +
-                careBtn('登记核实结果', 'subsidy', e.id) +
-                '</div>',
-            )
-            .join('') +
-          '</details></section>'
-        : '<section class="panel"><h2>本月关爱探访额度</h2>' +
-          (people
-            .map(
-              (e) =>
-                '<p>' +
-                html(e.name) +
-                ' · 补贴资格' +
-                html(e.subsidy) +
-                ' · 可用 ' +
-                e.quota.left +
-                ' / ' +
-                e.quota.limit +
-                ' 次，已预约或使用 ' +
-                e.quota.used +
-                ' 次</p>',
-            )
-            .join('') || '暂无授权对象。') +
-          '</section>') +
-      metrics +
-      costs,
+      metrics,
   );
+  if (chart) {
+    const target = document.getElementById('quality-' + chart);
+    target?.focus({preventScroll: true});
+    target?.scrollIntoView({block: 'start'});
+  }
   app.querySelector('#care-month').onchange = (e) => {
     if (e.target.value) reportView(e.target.value).catch((err) => toast(err.message));
   };
-  if (admin) {
-    app.querySelector('#export-ledger').onclick = () =>
-      exportRows(month + '服务对账', [
-        columns,
-        ...ledger,
-        ['已完成汇总', '', '', '', '', '', money(sum('net')), money(sum('grant')), money(sum('extra'))],
-      ]);
-    app.querySelector('#export-month').onclick = () =>
+  app.querySelector('#export-month').onclick = () =>
       exportRows(month + '社区月报', [
         [month, '服务申请', '在办', '全部完成', '回访覆盖率'],
         ['总计', bills.length, open.length, closed.length, coverage],
@@ -1014,5 +818,4 @@ async function reportView(month = todayBJ().slice(0, 7)) {
         ['片区', '在办'],
         ...[...new Set(open.map((b) => b.zone))].map((n) => [n, open.filter((b) => b.zone === n).length]),
       ]);
-  }
 }

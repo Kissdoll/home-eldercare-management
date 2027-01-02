@@ -1,9 +1,12 @@
 const app = document.querySelector('#app');
+const androidClient = new URLSearchParams(location.search).get('app') === 'android';
+if (androidClient) document.documentElement.dataset.androidClient = 'true';
 const account = document.querySelector('#account');
 const notice = document.querySelector('#notice');
 const roleLabels = { elder: '老人端', family: '家属端', admin: '社区管理端', worker: '服务人员端' };
 const eventLabels = {
   create: '提交申请', approve: '审核通过', reject: '审核驳回', assign: '派单',
+  offer: '发布到派单工作群', claim: '从工作群自愿接单',
   reassign: '改派', accept: '接单', decline: '服务人员退单', elder_decline: '老人当日不便退回',
   expire: '超时未履约', start: '开始服务', visit: '提交履约记录', confirm: '确认完成',
   cancel: '取消申请', reschedule: '调整预约时间', reopen: '复核重开续办'
@@ -16,11 +19,13 @@ let viewRequest = 0;
 let visitDeadlineTimer;
 let stopOrderChat = () => {};
 const html = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function withoutDemoLabel(value) {
+  return String(value ?? '').replace(/^【(?:新版)?体验】/, '').replace(/（(?:新版)?体验）$/, '');
+}
 function elderDisplayName(elder) {
   const full = elder.full_name || elder.elder_full_name || '';
   const short = elder.name || elder.elder_name || '';
-  const suffix = short.match(/（(?:新版)?体验）$/)?.[0] || '';
-  return full && suffix && !full.endsWith(suffix) ? full + suffix : (full || short);
+  return withoutDemoLabel(full || short);
 }
 const option = (value, text) => '<option value="' + html(value) + '">' + html(text) + '</option>';
 const code = id => 'YL-' + String(id).padStart(4, '0');
@@ -34,7 +39,8 @@ const lineIcon = shapes => '<svg viewBox="0 0 24 24" fill="none" stroke="current
 async function api(path, payload) {
   const request = globalThis.elderDemoRequest ?? fetch;
   const response = await request('/api/' + path, payload === undefined ? {} :
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(androidClient && path === 'login' ? {...payload, client: 'android'} : payload) });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || '服务暂不可用。');
   return body;
@@ -62,12 +68,12 @@ function renderLocalDemoRoles(currentUser) {
   box.hidden = !enabled;
   box.replaceChildren();
   if (!enabled) return;
-  box.innerHTML = Object.keys(localDemoTargets).map(role =>
+  box.innerHTML = Object.keys(localDemoTargets).filter(role => !androidClient || role !== 'admin').map(role =>
     '<button type="button" class="quiet" data-ui="local-demo-switch" data-role="'+role+'" aria-pressed="'+(currentUser.role===role)+'"'+(currentUser.role===role?' disabled':'')+'>'+html(roleLabels[role])+'</button>'
   ).join('');
 }
 async function switchLocalDemo(role) {
-  if (roleSwitchBusy || !Object.hasOwn(localDemoTargets, role) || !localDemoAccounts[user?.role]?.includes(user.username)) return;
+  if ((androidClient && role === 'admin') || roleSwitchBusy || !Object.hasOwn(localDemoTargets, role) || !localDemoAccounts[user?.role]?.includes(user.username)) return;
   roleSwitchBusy = true;
   const box = document.getElementById('local-demo-roles');
   box.querySelectorAll('button').forEach(b=>b.disabled=true);
@@ -89,27 +95,29 @@ function login(username = '') {
   careMode.initForRole('guest');
   account.replaceChildren();
   app.classList.remove('workspace-shell');
+  document.querySelector('.top [data-global="emergency"]').hidden = true;
+  document.querySelector('#sidebar-open').hidden = true;
   globalThis.elderDemo?.render(null);
   renderLocalDemoRoles(null);
-  const demoNotice = globalThis.elderDemoRequest ? '<p class="muted">点击演示按钮直接进入服务台，可在顶部切换四端，刷新保留本标签页操作。</p>' : '';
+  const demoNotice = globalThis.elderDemoRequest ? '<p class="muted">' + (androidClient ?
+    '当前为课程演示。真实服务请连接社区服务地址。' : '点击演示按钮直接进入服务台，可在顶部切换四端，刷新保留本标签页操作。') + '</p>' : '';
   app.innerHTML = '<div class="login-page-wrap"><div class="login-layout"><div class="login-visual" aria-hidden="true"></div>' +
-    '<section class="login"><p class="context">长青社区居家养老服务台 v2</p><h1>四端协同登录</h1>' +
-    '<p class="muted">区分老人本人、家属代办、社区调度与服务人员，透明预约与安全履约。</p><form id="login-form" novalidate>' +
+    '<section class="login"><h1>欢迎来到长青社区居家养老服务台</h1><form id="login-form" novalidate>' +
     '<label>账号<input name="username" autocomplete="username" required maxlength="48" value="' + html(username) + '"></label>' +
     '<label>密码<input name="password" type="password" autocomplete="current-password" required maxlength="96"></label>' +
-    '<p class="error" role="alert" hidden></p><div class="login-submit-row"><button type="submit" class="primary">登录</button>' +
-    '<button type="button" class="quiet" data-ui="register" aria-haspopup="dialog">注册</button></div></form>' +
-    '<div class="login-account-actions">' +
+    '<p class="error" role="alert" hidden></p><div class="login-account-actions">' +
     '<button type="button" class="text-button" data-ui="forgot-password" aria-haspopup="dialog">忘记密码</button></div>' +
+    '<div class="login-submit-row"><button type="submit" class="primary">登录</button>' +
+    '<button type="button" class="quiet" data-ui="register" aria-haspopup="dialog">注册</button></div></form>' +
     '<div class="demo-buttons">' +
     '<button class="quiet" data-demo="elder">老人演示（陈秀兰）</button>' +
     '<button class="quiet" data-demo="family">家属演示（陈宁）</button>' +
-    '<button class="quiet" data-demo="admin">管理员演示（林岚）</button>' +
+    (androidClient ? '' : '<button class="quiet" data-demo="admin">管理员演示（林岚）</button>') +
     '<button class="quiet" data-demo="worker">服务人员演示（周敏）</button>' +
     '</div>' + demoNotice + '</section></div>' +
     '<section class="public-strip" aria-label="免登录社区服务公示">' +
-    '<article class="public-card"><h2>服务目录与收费补贴公示</h2><p>免登录直接查看 18 项社区服务边界、补贴价格及社区热线示例（课程演示）。</p>' +
-    '<button type="button" class="quiet" data-global="public-guide" aria-haspopup="dialog">查看服务与价格公示</button></article>' +
+    '<article class="public-card"><h2>社区服务目录</h2><p>查看社区服务范围和社区热线示例（课程演示）。</p>' +
+    '<button type="button" class="quiet" data-global="public-guide" aria-haspopup="dialog">查看服务公示</button></article>' +
     '<article class="public-card"><h2>上门人员 6 位核验码查询</h2><p>开门前无需登录，输入当前服务单展示的 6 位动态核验码即可核实上门人员身份。</p>' +
     '<button type="button" class="quiet" data-global="public-verify" aria-haspopup="dialog">立即核验来访身份</button></article>' +
     '<article class="public-card sos-card"><h2>突发急症与夜间紧急求助</h2><p>跌倒、胸痛或独居失联切勿填普通预约，点此查看真实紧急求助电话和社区联系流程示例。</p>' +
@@ -198,9 +206,10 @@ function formCreate(elders, selectedService) {
     '<label>具体需求<textarea name="custom_service_detail" rows="2" maxlength="240" placeholder="可以补充希望工作人员协助的事项"></textarea></label></fieldset>' +
     '<label>服务日期<input name="date" type="date" required></label>' +
     '<label>开始时间<select name="hour">' + hours.map(x => option(x, x)).join('') + '</select></label>' +
+    '<label>服务时长<select name="duration_hours" required>' + [1, 2, 3].map(h => option(h, h + ' 小时')).join('') + '</select></label>' +
     '<label class="span"><span>备注<span class="required-field" data-note-required hidden>（必填）</span></span>' +
     '<textarea name="note" rows="2" maxlength="180" placeholder="可填写申请说明（系统自动暂存草稿，不怕误关丢失）"></textarea></label></div>' +
-    '<p class="hint">每个时段为一小时，按北京时间。如遇突发不适或急救，请点击顶部红色「紧急求助」。</p>' +
+    '<p class="hint">预约时间按北京时间。如遇突发不适或急救，请点击顶部红色「紧急求助」。</p>' +
     '<p class="error" role="alert" hidden></p><div class="form-actions">' +
     '<button type="button" class="speak-btn" id="booking-speak-preview">🔊 语音复述核对</button>' +
     '<button class="primary">确认提交申请</button></div></form>';
@@ -248,7 +257,7 @@ async function openBooking(opener, { service_id, elder_id, custom_service_name =
     if (previousOrder) {
       form.dataset.previousOrder = previousOrder.id;
       form.prepend(Object.assign(document.createElement('p'), {
-        className:'hint', textContent:'原服务单保留在预约记录，可继续投诉。本次修改会提交一张新的预约单。'
+        className:'hint', textContent:'原服务单保留在预约记录。本次修改会提交一张新的预约单。'
       }));
     }
     const fields = form.elements;
@@ -265,14 +274,11 @@ async function openBooking(opener, { service_id, elder_id, custom_service_name =
       fields.note.placeholder = isCustom ? '请填写备注' : '可填写申请说明';
       if (selected) {
         transBox.innerHTML = '<div class="transparency-card">' +
-          '<div class="badge-row"><span class="tag-chip">' + html(selected.coverage_type || '社区服务') + '</span>' +
-          '<span class="tag-chip info">' + html(selected.price_hint || '待确认') + '</span>' +
-          '<span class="tag-chip">预计 ' + (selected.duration_min || 60) + ' 分钟</span></div>' +
           '<p><strong>包含事项：</strong>' + scopeList(selected.scope_included || selected.description) + '</p>' +
           '<p class="muted"><strong>服务边界（不含）：</strong>' + html(selected.scope_excluded || '以社区审核为准') + '</p></div>';
       }
     };
-    const draft = previousOrder ? { note: previousOrder.note } : bookingDraft.load();
+    const draft = previousOrder ? { note: previousOrder.note, duration_hours: previousOrder.duration_hours } : bookingDraft.load();
     fields.service_id.value = String(service_id || draft?.service_id || catalog.services[0].id);
     if (user.role === 'family') {
       const targetElder = elder_id || draft?.elder_id;
@@ -280,6 +286,7 @@ async function openBooking(opener, { service_id, elder_id, custom_service_name =
     }
     if (draft?.date && !fields.date.value) fields.date.value = draft.date;
     if (draft?.hour) fields.hour.value = draft.hour;
+    if (draft?.duration_hours) fields.duration_hours.value = draft.duration_hours;
     if (draft?.note && !fields.note.value) fields.note.value = draft.note;
     fields.custom_service_name.value = custom_service_name || draft?.custom_service_name || '';
     fields.custom_service_detail.value = custom_service_detail || draft?.custom_service_detail || '';
@@ -289,8 +296,8 @@ async function openBooking(opener, { service_id, elder_id, custom_service_name =
     });
     form.querySelector('#booking-speak-preview').onclick = () => {
       const selected = catalog.services.find(s => s.id === Number(fields.service_id.value));
-      const text = '请核对您的预约：项目为' + (selected?.name || '') + '，费用标准' + (selected?.price_hint || '') +
-        '，预约日期' + (fields.date.value || '未选择') + '，时间' + (fields.hour.value || '') +
+      const text = '请核对您的预约：项目为' + (selected?.name || '') +
+        '，预约日期' + (fields.date.value || '未选择') + '，时间' + (fields.hour.value || '') + '，服务时长' + fields.duration_hours.value + '小时' +
         (fields.note.value ? '，备注' + fields.note.value : '') + '。确认无误请点提交申请。';
       elderSpeech.speak(text);
     };
@@ -428,15 +435,18 @@ async function list(mode = orderMode) {
   const table = '<div class="scroll order-table"><table><thead><tr><th scope="col">服务单</th><th scope="col">服务对象</th>' +
     '<th scope="col">' + timeLabel + '</th><th scope="col">状态</th>' + (user.role==='worker'?'':'<th scope="col">服务人员 / 核验码</th>') + '' +
     '<th scope="col">操作</th></tr></thead><tbody>' +
-    (data.orders.length ? data.orders.map(o => '<tr><td><strong>' + html(o.service_name) + '</strong>' +
+    (data.orders.length ? data.orders.map(o => '<tr><td data-column="服务单"><strong>' + html(o.service_name) + '</strong>' +
       (o.priority && o.priority !== 'normal' ? ' <span class="tag-chip warn">' + html(o.priority_label) + '</span>' : '') +
-      '<div class="muted row-code">' + code(o.id) + ' · ' + html(o.source_channel_label || '') + '</div></td><td>' +
-      html(residentRecords ? elderDisplayName(o) : o.elder_name) +
-      '</td><td>' + (residentRecords ? recordSlot(o.slot) : localSlot(o.slot)) + '</td><td>' + statusPill(o.status, o.outcome) +
-      (user.role==='worker'?'':'</td><td>' + html(o.worker_name || '待安排') +
+      '<div class="muted row-code">' + code(o.id) + ' · ' + html(o.source_channel_label || '') + '</div></td><td data-column="服务对象">' +
+      html(user.role === 'admin' && records ? withoutDemoLabel(o.elder_full_name) || '未登记姓名' :
+        residentRecords ? elderDisplayName(o) : withoutDemoLabel(o.elder_name)) +
+      '</td><td data-column="' + timeLabel + '">' + (residentRecords ? recordSlot(o.slot) : localSlot(o.slot)) + '</td><td data-column="状态">' + statusPill(o.status, o.outcome) +
+      (o.dispatch_due ? '<div class="muted small-meta">待人工派单</div>' : '') +
+      (o.latest_admin ? '<div class="muted small-meta">最近经办：' + html(o.latest_admin) + '</div>' : '') +
+      (user.role==='worker'?'':'</td><td data-column="服务人员">' + html(o.worker_name || '待安排') +
       (o.visit_code ? '<div class="muted small-meta">核验码：<strong>' + html(o.visit_code) + '</strong></div>' : '')) +
-      '</td><td><div class="order-row-actions">' + orderLink(o, mode) +
-      (!records && !isResidentRole(user.role) && serviceChatAvailable(o) ? chatLink(o) : '') + '</div></td></tr>').join('') :
+      '</td><td data-column="操作"><div class="order-row-actions">' + orderLink(o, mode) +
+      (!records && user.role === 'admin' && serviceChatAvailable(o) ? chatLink(o) : '') + '</div></td></tr>').join('') :
       '<tr><td colspan="6" class="muted">当前没有符合条件的服务单。</td></tr>') + '</tbody></table></div>';
   const pager = data.pages<=1 ? '<div class="pager">共 '+data.total+' 条</div>' : '<div class="pager"><span>第 ' + data.page + ' / ' + data.pages + ' 页 · 共 ' + data.total + ' 条</span><button class="quiet" data-ui="prev" ' +
     (number <= 1 ? 'disabled' : '') + '>上一页</button><button class="quiet" data-ui="next" ' +
@@ -500,6 +510,8 @@ function feedbackCard(review) {
     '<div class="feedback-card-meta"><time class="muted" datetime="' + html(review.created_at) + '">' +
     timeStamp(review.created_at) + '</time><button class="text-button" data-order="' + review.order_id +
     '" data-from="feedback">查看服务单</button></div>' +
+    (review.recorder_name ? '<p class="muted small-meta">代录：' + html(review.recorder_name) + '</p>' : '') +
+    (review.followup_by ? '<p class="muted small-meta">最近跟进：' + html(review.followup_by) + '</p>' : '') +
     '<details><summary>跟进记录</summary>' +
     '<form class="followup-form" data-order-id="' + review.order_id + '">' +
     '<label>跟进状态<select name="status">' + followup + '</select></label>' +
@@ -523,11 +535,11 @@ async function feedbackList() {
   stopOrderChat();
   current = action = null;
   const activeFilter = document.activeElement?.closest('#feedback-filter') ? document.activeElement : null;
-  workspaceFrame('feedback', '服务反馈与电话回访', '查看线上评价与电话回访记录，消除“只听会用手机的人”的样本偏差。',
+  workspaceFrame('feedback', '服务评价与电话回访', '查看线上评价与电话回访记录，消除“只听会用手机的人”的样本偏差。',
     '<div class="stats">' + [['评价总数', data.total], ['平均评分', data.average === null ? '—' : data.average.toFixed(1)],
       ['3 分及以下', data.low_count], ['电话回访代录', data.phone_count || 0]]
     .map(([label, value]) => '<div class="stat"><span>' + label + '</span><strong>' + value + '</strong></div>').join('') + '</div>' +
-    '<section class="panel"><h2>服务反馈</h2><form id="feedback-filter" class="filter-grid" aria-label="服务反馈筛选">' +
+    '<section class="panel"><h2>服务评价</h2><form id="feedback-filter" class="filter-grid" aria-label="服务反馈筛选">' +
     filterSelect('服务项目', 'service_id', [option('', '全部项目'), ...catalogOptions(catalog.services)]) +
     filterSelect('服务人员', 'worker_id', [option('', '全部人员'), ...catalogOptions(catalog.workers)]) +
     filterSelect('评分', 'rating', [option('', '全部评分'), option('low', '3 分及以下'),
@@ -541,7 +553,7 @@ async function feedbackList() {
     '<div class="pager"><span>第 ' + data.page + ' / ' + data.pages + ' 页 · 共 ' + data.total + ' 条</span><button class="quiet" data-ui="feedback-prev" ' +
     (feedbackPage <= 1 ? 'disabled' : '') + '>上一页</button><button class="quiet" data-ui="feedback-next" ' +
     (feedbackPage * data.page_size >= data.total ? 'disabled' : '') + '>下一页</button></div></section>',
-    '<button type="button" class="primary" data-ui="phone-feedback">电话回访代录评价</button>'
+    '<button type="button" class="primary" data-ui="phone-feedback">电话回访代录评价</button>' + qualityReportLink('ratings')
   );
   fillFilters('feedback-filter', feedbackFilters);
   const feedbackForm = app.querySelector('#feedback-filter');
@@ -679,34 +691,42 @@ function orderOverview(o, inDialog, message) {
   const title = inDialog ? '<h2 id="order-detail-dialog-title">' + html(o.service_name) + '</h2>' : '<h1>' + html(o.service_name) + '</h1>';
   const exit = inDialog ? closeServiceDialogButton : '<button class="quiet" data-ui="back">' +
     html(({
-      feedback: '返回服务反馈', records: '返回' + recordsLabel(), 'family-profile': '返回个人中心', 'elder-profile': '返回个人中心', inbox: '返回' + serviceInboxLabel(user.role), support: '返回' + supportLabel(),
+      team: '返回派单工作群', 'manual-dispatch': '返回人工派单队列', 'worker-profile': '返回个人中心', activity: '返回我的办理记录', feedback: '返回服务反馈', records: '返回' + recordsLabel(), 'family-profile': '返回个人中心', 'elder-profile': '返回个人中心', inbox: '返回沟通中心', support: '返回' + supportLabel(),
       schedule: '返回日程排班', dashboard: '返回工作台', proxy: '返回代录页', plans: '返回周期计划'
     })[detailReturn] || '返回服务列表') + '</button>';
   return '<div class="detail-head"><div><p class="context">服务单 ' + code(o.id) + '</p>' + title + '</div>' + exit + '</div>' +
     '<p>' + statusPill(o.status, o.outcome) + '</p>' +
     (message ? '<p class="detail-confirmation" role="status">' + html(message) + '</p>' : '') +
+    (user.role === 'admin' && o.team_dispatch ? '<p class="hint">' +
+      (o.team_dispatch.due ? '无人自愿接单，需人工派单。' : '群内接单截止 ' + timeStamp(o.team_dispatch.deadline_at) + '。') + '</p>' : '') +
     (completedView(o)?resultHeader(o):orderStepperHtml(o) + visitCodeCardHtml(o)) + arrivalSummary(o) + (completedView(o)?'':transparencySectionHtml(o)) +
     '<dl class="detail-data">' +
-    [['服务对象', html(o.elder_name) + (o.elder_zone ? '（' + html(o.elder_zone) + '）' : '')],
+    [['服务对象', html(user.role === 'admin' ? withoutDemoLabel(o.elder_full_name) || '未登记姓名' : elderDisplayName(o)) + (o.elder_zone ? '（' + html(o.elder_zone) + '）' : '')],
       serviceTime,
+      ['服务时长', o.duration_hours + ' 小时'],
       ['服务人员', html(o.worker_name || '待安排')],
       ['申请人', html(o.requester_name) + '（' + html(o.source_channel_label || '') + '）'],
       ...(o.address ? [['服务地址', html(o.address)]] : []),
       ...(o.custom_service_detail ? [['具体需求', html(o.custom_service_detail), true]] : []),
-      ...(o.note ? [['申请备注', html(o.note)]] : []),
+      ...(o.note ? [['申请备注', html(withoutDemoLabel(o.note))]] : []),
       ...(o.assessment_basis ? [['评估依据', html(o.assessment_basis)]] : []),
       ...(o.outcome && !completedView(o) ? [['履约结果', html(outcomes[o.outcome] || o.outcome)], ['履约记录', html(o.visit_detail)]] : []),
       ...(o.confirmed_by_role ? [['确认人身份', o.confirmed_by_role === 'elder' ? '老人本人确认' : '家属代确认']] : [])
     ].map(([k, v, wide]) => '<div' + (wide ? ' class="span order-custom-detail"' : '') + '><dt>' + k + '</dt><dd>' + v + '</dd></div>').join('') + '</dl>' +
     '<div class="order-actions">' +
-    o.actions.map(a => '<button class="' + (['elder_decline','reject','cancel','decline'].includes(a.key) ? 'quiet danger-action' : a.key==='reschedule'?'quiet':'primary') + '" data-action="' + html(a.key) + '">' + html(a.label) + '</button>').join('') +
+    (user.role === 'admin' && o.status === 'approved'
+      ? o.team_dispatch
+        ? '<button type="button" class="quiet" data-ui="team-view">' +
+          (o.team_dispatch.due ? '查看人工派单队列' : '查看群内接单进度') + '</button>'
+        : '<button type="button" class="primary" data-ui="team-share">发布到派单工作群</button>'
+      : '') +
+    o.actions.filter(a => a.key !== 'assign' || (o.team_dispatch?.due && o.slot > new Date(Date.now() + 28800000).toISOString().slice(0, 16))).map(a => '<button class="' + (['elder_decline','reject','cancel','decline'].includes(a.key) ? 'quiet danger-action' : a.key==='reschedule'?'quiet':'primary') + '" data-action="' + html(a.key) + '">' + html(a.label) + '</button>').join('') +
     '<button class="quiet" data-ui="order-inbox" data-oid="' + o.id + '" data-worker-id="' + (o.worker_id ?? '') + '"' + (serviceChatAvailable(o) ? '' : ' disabled') + '>' +
     (user.role === 'worker' ? '联系老人与家属' : '联系服务人员') + '</button>' +
-    (!serviceChatAvailable(o)?'<small class="muted">'+(terminalStatuses.includes(o.status)?'本单无可用服务会话。':'接单后可联系。')+'</small>':'') +
     (user.role==='admin' && ['phone','window','home_visit'].includes(o.source_channel)?'<button class="quiet" data-care="print">打印受理回执</button>':'') +
     (o.can_edit_unfulfilled ? '<button class="primary" data-ui="edit-unfulfilled" aria-haspopup="dialog">修改服务单</button>' : '') +
     (!o.can_edit_unfulfilled && !completedView(o) && o.can_reopen ? '<button type="button" class="quiet" data-ui="reopen-order">复核重开 / 续办</button>' : '') +
-    (o.can_complain ? '<button type="button" class="quiet danger-action" data-ui="complain-order">独立保密投诉</button>' : '') +
+    (o.can_complain ? '<button type="button" class="quiet danger-action" data-ui="complain-order">投诉</button>' : '') +
     (!completedView(o) && isResidentRole(user.role) && terminalStatuses.includes(o.status) ? '<button class="quiet" data-ui="rebook">再次预约</button>' : '') +
     '</div>';
 }
@@ -720,7 +740,7 @@ function orderTimeline(o) {
 function detail(dialog = app.querySelector('.order-detail-dialog[open]'), message = '') {
   const o = current;
   const body = '<section class="panel" id="order-overview">' + orderOverview(o, Boolean(dialog), message) + '</section>' +
-    actionForm() + cardPanel(o) + (completedView(o)?transparencySectionHtml(o):safetyAndToolsHtml(o)) + deliverablesSectionHtml(o) + (completedView(o)?'':residentReview(o)) +
+    actionForm() + (completedView(o)?transparencySectionHtml(o):safetyAndToolsHtml(o)) + deliverablesSectionHtml(o) + (completedView(o)?'':residentReview(o)) +
     '<section class="panel">' + orderTimeline(o) + '</section>';
   if (dialog) { dialog.innerHTML = body; frameCareDialog(dialog); }
   else {
@@ -762,11 +782,16 @@ async function openOrderDialog(opener) {
 async function returnToOrigin() {
   switch (detailReturn) {
     case 'elder-profile':
-    case 'family-profile': return profileView();
+    case 'family-profile':
+    case 'worker-profile': return profileView();
     case 'records': return list('records');
     case 'inbox':
     case 'support': return inboxView();
     case 'feedback': return feedbackList();
+    case 'team': return teamView();
+    case 'manual-dispatch': return manualDispatchView();
+    case 'activity': return adminActivityView();
+    case 'assistant': return assistantView();
     case 'schedule': return dailySchedule();
     case 'dashboard': return dashboard();
     case 'proxy': return proxyBookingView();
@@ -776,12 +801,20 @@ async function returnToOrigin() {
 }
 
 async function enter() {
+  if (androidClient && user.role === 'admin') {
+    await api('logout', {});
+    user = null;
+    login();
+    return;
+  }
   elderSpeech.stop();
   globalThis.elderDemo?.render(user);
   catalog = await api('catalog');
   careMode.initForRole(user.role);
+  document.querySelector('.top [data-global="emergency"]').hidden = !isResidentRole(user.role);
   feedbackFilters = {}; feedbackPage = 1;
   detailReturn = 'orders';
+  assistantConversation = { account: null, exchanges: [], intent: '' };
   fromProfile=false; complaintStatus='';
   resetWorkspace();
   renderAccount();
@@ -849,7 +882,7 @@ document.addEventListener('click', async event => {
       case 'plans-view': await recurringPlansView(); break;
       case 'edit-unfulfilled': await openBooking(button, { ...current, previousOrder: current }); break;
       case 'reopen-order': openReopenModal(button, current); break;
-      case 'complain-order': complaintStatus=''; await complaintsView(current?.id || ''); break;
+      case 'complain-order': complaintStatus=''; await complaintsView(current?.status === 'closed' ? current.id : ''); break;
       case 'phone-feedback': openPhoneFeedbackModal(button, lastUnreviewedOrders); break;
       case 'revoke-consent': {
         await api('elder/consents/' + button.dataset.familyId, { consent_status: 'revoked', can_book: false, can_view_health: false });
@@ -864,21 +897,14 @@ document.addEventListener('click', async event => {
         button.disabled = true;
         let res;
         try { res = await api('plans/' + pid + '/generate', {}); } finally { button.disabled = false; }
-        const box = app.querySelector('[data-plan-out="' + pid + '"]');
         const msg = '本次新生成 ' + res.created.length + ' 条工单' +
           (res.skipped.length ? '，跳过已存在 ' + res.skipped.length + ' 条' : '') +
-          (res.conflicts.length ? '，发现 ' + res.conflicts.length + ' 处冲突断档' : '') + '。';
-        if (box) {
-          const count = box.closest('article')?.querySelector('[data-plan-count]');
-          if (count) count.textContent = String(Number(count.textContent) + res.created.length);
-          box.innerHTML = '<div class="transparency-card mt-6"><strong>' + html(msg) + '</strong>' +
-            (res.conflicts.length ? '<ul class="dispatch-warnings">' + res.conflicts.map(c => '<li>' + html(c.slot.replace('T', ' ')) + '：' + html(c.reason) + '</li>').join('') + '</ul>' : '') +
-            '</div>';
-        }
-        const notice=box?.innerHTML;
-        await recurringPlansView();
-        const updated=app.querySelector('[data-plan-out="'+pid+'"]');
-        if(updated&&notice)updated.innerHTML=notice;
+          (res.conflicts.length ? '，发现 ' + res.conflicts.length + ' 处冲突' : '') + '。';
+        const notice = '<div class="transparency-card mt-6"><strong>' + html(msg) + '</strong>' +
+          (res.conflicts.length ? '<ul class="dispatch-warnings">' + res.conflicts.map(c =>
+            '<li>' + html(c.slot.replace('T', ' ')) + '：' + html(c.reason) + '</li>').join('') + '</ul>' : '') + '</div>';
+        const dialog = button.closest('dialog');
+        if (dialog?.open && dialog.isConnected) await recurringPlansView(pid, notice);
         toast(msg);
         break;
       }
@@ -889,7 +915,23 @@ document.addEventListener('click', async event => {
         break;
       }
       case 'back': await returnToOrigin(); break;
-      case 'report-view': await reportView(); break;
+      case 'report-view': await reportView(undefined, button.dataset.quality); break;
+      case 'suggestions-view': await suggestionsView(); break;
+      case 'attendance-view': await attendanceView(); break;
+      case 'activity-view': await adminActivityView(); break;
+      case 'intake-activity-view': await adminActivityView(1, true); break;
+      case 'assistant-view': await assistantView(); break;
+      case 'team-view': await teamView(); break;
+      case 'manual-dispatch-view': await manualDispatchView(); break;
+      case 'team-share': {
+        const form = openProfileDialog(button, {
+          title: '发布待接服务单', formId: 'team-share-form', confirm: '发布到派单工作群',
+          description: code(current.id) + ' · ' + current.service_name + ' · ' + current.slot.replace('T', ' '),
+          fields: '<label class="span">群聊消息<textarea name="body" rows="3" maxlength="1000">这单谁有空？有意接单请点击「我来接单」。</textarea></label>'
+        });
+        form.dataset.oid = current.id;
+        break;
+      }
       case 'dashboard-view': await dashboard(); break;
       case 'services-view': servicesView(); break;
       case 'book-service': await openBooking(button, { service_id: Number(button.dataset.service) }); break;
@@ -1054,6 +1096,20 @@ app.addEventListener('submit', async event => {
       });
       toast('入户安全卡与偏好已保存。');
     }
+    if (form.id === 'team-share-form') {
+      await api('team/share', {...fields, order_id: Number(form.dataset.oid)});
+      if (form.isConnected) {
+        dialog.close();
+        await teamView();
+      }
+      toast('服务单已发布到派单工作群。');
+    }
+    if (form.id === 'suggestion-form') {
+      await api('suggestions', fields);
+      form.reset();
+      form.querySelector('.error').hidden = true;
+      toast('服务建议已提交，感谢您的反馈。');
+    }
     if (form.id === 'complaint-form') {
       await api('complaints', {
         category: fields.category,
@@ -1064,10 +1120,14 @@ app.addEventListener('submit', async event => {
       await complaintsView();
       toast('保密投诉已提交，社区将指派独立人员核查处理。');
     }
-    if (form.classList.contains('complaint-handle-form')) {
-      const page=Number(form.closest('[data-complaint-list]')?.dataset.page||1);
+    if (form.id === 'complaint-handle-form') {
+      const page = Number(form.dataset.page || 1);
       await api('complaints/' + form.dataset.cid, fields);
-      if(form.isConnected)await complaintsView('',page);
+      if (form.isConnected) {
+        dialog.close();
+        await complaintsView('', page);
+        app.querySelector('[data-complaint-edit="' + form.dataset.cid + '"]')?.focus();
+      }
       toast('投诉处理结果已更新。');
     }
     if (form.id === 'proxy-order-form') {
@@ -1126,11 +1186,20 @@ app.addEventListener('submit', async event => {
       showRecoveryCode(dialog, '新的密码恢复码', recovery);
     }
     if (form.id === 'profile-form') {
-      const updated = await api('profile', { ...fields, age: fields.age === '' ? null : Number(fields.age) });
+      const {identity_photo, remove_identity_photo, ...profileFields} = fields;
+      const payload = { ...profileFields, age: fields.age === '' ? null : Number(fields.age) };
+      if (identity_photo?.size) {
+        const picture = await orderChat.prepareImage(identity_photo);
+        payload.identity_photo = picture.encoded;
+        URL.revokeObjectURL(picture.preview);
+      } else if (remove_identity_photo) {
+        payload.remove_identity_photo = true;
+      }
+      const updated = await api('profile', payload);
       if (user?.id === updated.id) { user = updated; renderAccount(); }
       if (dialog?.isConnected) {
         dialog.close();
-        if (isResidentRole(user.role)) await profileView(true); else renderProfile(updated, true);
+        await profileView(true);
       }
       toast('资料已保存。');
     }
@@ -1177,6 +1246,7 @@ app.addEventListener('submit', async event => {
       const payload = {
         service_id: Number(fields.service_id),
         slot: fields.date + 'T' + fields.hour,
+        duration_hours: Number(fields.duration_hours),
         note: fields.note,
         custom_service_name: fields.custom_service_name,
         custom_service_detail: fields.custom_service_detail,

@@ -1,10 +1,6 @@
 const runtime = new URL('./runtime/', self.location.href);
 importScripts(new URL('pyodide.js', runtime).href);
 
-const inputs = [
-  'app.py', 'care_ops.py', 'order_chat.py', 'v2_features.py', 'migration.py', 'seed_complaint_examples.py', 'browser_api.py', 'schema.sql', 'seed.sql',
-  'feedback.sql', 'chat.sql', 'profile.sql', 'service_catalog.sql', 'v2_extensions.sql',
-];
 const demoFile = '/demo-data/eldercare.sqlite3';
 
 async function openStorage() {
@@ -31,6 +27,9 @@ function transaction(database, mode, operation) {
 }
 
 async function start(tab) {
+  const manifest = await fetch(new URL('python/manifest.json', self.location.href));
+  if (!manifest.ok) throw new Error('Missing demo resource manifest.');
+  const inputs = await manifest.json();
   const sourceFiles = Promise.all(inputs.map(async file => {
     const response = await fetch(new URL('python/' + file, self.location.href));
     if (!response.ok) throw new Error('Missing demo resource: ' + file);
@@ -40,7 +39,9 @@ async function start(tab) {
   await pyodide.loadPackage(['sqlite3', 'hashlib']);
   pyodide.FS.mkdir('/eldercare');
   for (const [file, data] of await sourceFiles) {
-    pyodide.FS.writeFile('/eldercare/' + file, data);
+    const path = '/eldercare/' + file;
+    pyodide.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
+    pyodide.FS.writeFile(path, data);
   }
 
   let storage, saved;

@@ -7,3 +7,9 @@ __pycache__/
 .env.*
 .venv/
 /dist/
+/mobile/android/.gradle/
+/mobile/android/.idea/
+/mobile/android/local.properties
+/mobile/android/**/build/
+/mobile/android/*.iml
+/mobile/android/**/*.iml

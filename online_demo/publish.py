@@ -27,18 +27,10 @@ RUNTIME_FILES = (
     "python_stdlib.zip",
 )
 PYTHON_FILES = (
-    "app.py", "care_ops.py",
-    "order_chat.py",
-    "v2_features.py",
-    "migration.py",
-    "seed_complaint_examples.py",
-    "v2_extensions.sql",
-    "schema.sql",
-    "seed.sql",
-    "feedback.sql",
-    "chat.sql",
-    "profile.sql",
-    "service_catalog.sql",
+    *sorted((ROOT / "backend").glob("*.py")),
+    *sorted((ROOT / "database").glob("*.sql")),
+    ROOT / "scripts" / "__init__.py",
+    ROOT / "scripts" / "seed_complaint_examples.py",
 )
 
 
@@ -77,9 +69,15 @@ def build(output):
 
     python = output / "python"
     python.mkdir(exist_ok=True)
-    for filename in PYTHON_FILES:
-        shutil.copyfile(ROOT / filename, python / filename)
+    inputs = ["browser_api.py"]
+    for source in PYTHON_FILES:
+        relative = source.relative_to(ROOT)
+        target = python / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        inputs.append(relative.as_posix())
     shutil.copyfile(DEMO / "browser_api.py", python / "browser_api.py")
+    (python / "manifest.json").write_text(json.dumps(inputs), encoding="utf-8")
 
     index_path = output / "index.html"
     index = index_path.read_text(encoding="utf-8")

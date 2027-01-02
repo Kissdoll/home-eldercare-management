@@ -10,8 +10,8 @@ import secrets
 from threading import Lock
 import time
 
-from app import Handler, ServiceServer, TOKEN_LIFETIME, database, initialize
-from seed_complaint_examples import import_examples
+from backend.app import Handler, ServiceServer, TOKEN_LIFETIME, database, initialize
+from scripts.seed_complaint_examples import import_examples
 
 DEMO_DB = Path("/demo-data/eldercare.sqlite3")
 DEMO_USERS = {"elder": ("elder",), "family": ("family", "resident"), "admin": ("admin",), "worker": ("worker",)}

@@ -6,6 +6,7 @@
   let sequence = 0;
   let unavailable = false;
 
+  const android = new URLSearchParams(location.search).get('app') === 'android';
   const controls = document.createElement('div');
   controls.className = 'demo-tools';
   controls.hidden = true;
@@ -13,7 +14,7 @@
     '<div class="demo-roles" role="group" aria-label="切换演示角色">' +
       '<button type="button" data-demo="elder">老人端</button>' +
       '<button type="button" data-demo="family">家属端</button>' +
-      '<button type="button" data-demo="admin">社区管理端</button>' +
+      (android ? '' : '<button type="button" data-demo="admin">社区管理端</button>') +
       '<button type="button" data-demo="worker">服务人员端</button>' +
     '</div>' +
     '<button type="button" id="demo-reset" aria-haspopup="dialog">' +
@@ -28,8 +29,9 @@
   try {
     // Opening from another tab can copy its sessionStorage.
     const openedFromTab = window.opener && performance.getEntriesByType('navigation')[0]?.type === 'navigate';
-    tab = openedFromTab ? crypto.randomUUID() : sessionStorage.getItem(storageKey) || crypto.randomUUID();
-    sessionStorage.setItem(storageKey, tab);
+    const storage = android ? localStorage : sessionStorage;
+    tab = openedFromTab ? crypto.randomUUID() : storage.getItem(storageKey) || crypto.randomUUID();
+    storage.setItem(storageKey, tab);
   } catch {
     tab = null;
   }
@@ -45,7 +47,7 @@
 
   let changing = false;
   async function changeDemo(action, role, dialog) {
-    if (changing) return;
+    if (changing || (android && role === 'admin')) return;
     changing = true;
     controls.inert = true;
     app.inert = true;
